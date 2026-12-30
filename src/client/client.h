@@ -803,6 +803,10 @@ void CL_InitCGame(void);
 void CL_ShutdownCGame(void);
 qboolean CL_GameCommand(void);
 void CL_CGameRendering(void);
+#ifdef __EMSCRIPTEN__
+void ETJS_DrawLiveOasis(void);
+qboolean ETJS_StartupMenuClick(float x640, float y640);
+#endif
 void CL_SetCGameTime(void);
 void CL_FirstSnapshot(void);
 void CL_ShaderStateChanged(void);

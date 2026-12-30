@@ -1391,7 +1391,9 @@ void Com_RunAndTimeServerPacket(const netadr_t *evFrom, msg_t *buf);
 void Sys_Init(void);
 qboolean IN_IsNumLockDown(void);
 
-#ifdef _WIN32
+#ifdef __EMSCRIPTEN__
+#define Sys_GetDLLName(x) x ".wasm"
+#elif _WIN32
 #define Sys_GetDLLName(x) x "_mp_" ARCH_STRING DLL_EXT
 #elif __OpenBSD__ // TODO: detect the *BSD variant
 #define Sys_GetDLLName(x) x ".mp.obsd." ARCH_STRING DLL_EXT

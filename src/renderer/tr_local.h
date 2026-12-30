@@ -1710,6 +1710,17 @@ WORLD MAP
 
 void R_AddBrushModelSurfaces(trRefEntity_t *ent);
 void R_AddWorldSurfaces(void);
+#ifdef __EMSCRIPTEN__
+void R_ES2_Init(void);
+void R_ES2_BeginView(void);
+void R_ES2_BeginFrame(void);
+void R_ES2_Set2D(void);
+void R_ES2_SetFlare2D(void);
+void R_ES2_DrawQuad(const float *xyz12, const float *uv8, const byte *rgba);
+void R_ES2_DrawTess(int numIndexes, const glIndex_t *indexes);
+void R_ES2_DrawTessLightmap(int numIndexes, const glIndex_t *indexes, int addNotModulate);
+void R_ES2_DrawSafeWorld(drawSurf_t *drawSurfs, int numDrawSurfs);
+#endif
 
 /*
 ============================================================

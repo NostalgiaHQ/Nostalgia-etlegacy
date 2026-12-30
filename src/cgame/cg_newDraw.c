@@ -660,6 +660,13 @@ int old_mouse_x_pos = 0, old_mouse_y_pos = 0;
  */
 void CG_MouseEvent(int x, int y)
 {
+	/* The debrief uses its own panel cursor while eventHandling remains NONE. */
+	if (cg.snap && cg.snap->ps.pm_type == PM_INTERMISSION)
+	{
+		CG_Debriefing_MouseEvent(x, y);
+		return;
+	}
+
 	switch (cgs.eventHandling)
 	{
 	case CGAME_EVENT_DEMO:
@@ -889,6 +896,10 @@ void CG_EventHandling(int type, qboolean fForced)
 		if (cgs.eventHandling == CGAME_EVENT_GAMEVIEW)
 		{
 			cg.showGameView = qfalse;
+			trap_Cvar_Set("etjs_limbo", "0");
+#ifdef __EMSCRIPTEN__
+			trap_Cvar_Set("etjs_resetlook", "1");
+#endif
 			trap_S_FadeBackgroundTrack(0.0f, 500, 0);
 
 			trap_S_StopStreamingSound(-1);
@@ -990,6 +1001,7 @@ void CG_EventHandling(int type, qboolean fForced)
 	{
 		cg.showGameView = qtrue;
 		CG_LimboPanel_Setup();
+		trap_Cvar_Set("etjs_limbo", "1");
 		trap_Key_SetCatcher(KEYCATCH_CGAME);
 	}
 	else if (type == CGAME_EVENT_MULTIVIEW)

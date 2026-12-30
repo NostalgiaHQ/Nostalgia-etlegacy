@@ -212,7 +212,13 @@ void CL_DeltaEntity(msg_t *msg, clSnapshot_t *frame, int newnum, entityState_t *
 
 	if (unchanged)
 	{
-		*state = *old;
+		if (!old)
+		{
+			Com_Memset(state, 0, sizeof(*state));
+			state->number = newnum;
+			return;
+		}
+		Com_Memcpy(state, old, sizeof(*state));
 	}
 	else
 	{
@@ -261,12 +267,26 @@ void CL_ParsePacketEntities(msg_t *msg, clSnapshot_t *oldframe, clSnapshot_t *ne
 {
 	entityState_t *oldstate;
 	int           oldindex, newnum, oldnum;
+#ifdef __EMSCRIPTEN__
+	int           etjsEntGuard = 0;
+#endif
 
 	oldstate = NULL;
 	oldindex = 0;
 
 	newframe->parseEntitiesNum = cl.parseEntitiesNum;
 	newframe->numEntities      = 0;
+	#ifdef __EMSCRIPTEN__
+	{
+		static int etjsEntStart;
+		if (etjsEntStart < 8)
+		{
+			Com_DPrintf("ETJS ParsePacketEntities start old=%d read=%d size=%d\n",
+			           oldframe ? oldframe->numEntities : -1, msg->readcount, msg->cursize);
+			etjsEntStart++;
+		}
+	}
+#endif
 
 	// delta from the entities present in oldframe
 
@@ -290,17 +310,35 @@ void CL_ParsePacketEntities(msg_t *msg, clSnapshot_t *oldframe, clSnapshot_t *ne
 
 	while (1)
 	{
+#ifdef __EMSCRIPTEN__
+		if (++etjsEntGuard > MAX_GENTITIES ||
+		    newframe->numEntities >= MAX_PARSE_ENTITIES - 1 ||
+		    msg->readcount > msg->cursize || msg->overflowed)
+		{
+			if (etjsEntGuard > MAX_GENTITIES)
+			{
+				Com_DPrintf("ETJS CL_ParsePacketEntities guard (ents=%d read=%d size=%d)\n",
+				           newframe->numEntities, msg->readcount, msg->cursize);
+			}
+			break;
+		}
+#endif
 		// read the entity index number
 		newnum = MSG_ReadBits(msg, GENTITYNUM_BITS);
 
-		if (newnum >= (MAX_GENTITIES - 1))
+		if (newnum < 0 || newnum >= (MAX_GENTITIES - 1))
 		{
 			break;
 		}
 
 		if (msg->readcount > msg->cursize)
 		{
+#ifdef __EMSCRIPTEN__
+			Com_DPrintf("ETJS CL_ParsePacketEntities: end of message\n");
+			break;
+#else
 			Com_Error(ERR_DROP, "CL_ParsePacketEntities: end of message");
+#endif
 		}
 
 		while (oldnum < newnum)
@@ -382,6 +420,17 @@ void CL_ParsePacketEntities(msg_t *msg, clSnapshot_t *oldframe, clSnapshot_t *ne
 		}
 	}
 
+#ifdef __EMSCRIPTEN__
+	{
+		static int etjsEntDone;
+		if (etjsEntDone < 8)
+		{
+			Com_DPrintf("ETJS ParsePacketEntities done ents=%d read=%d overflowed=%d\n",
+			           newframe->numEntities, msg->readcount, (int)msg->overflowed);
+			etjsEntDone++;
+		}
+	}
+#endif
 	if (cl_shownuments->integer)
 	{
 		Com_Printf("Entities in packet: %i\n", newframe->numEntities);
@@ -399,10 +448,23 @@ void CL_ParseSnapshot(msg_t *msg)
 {
 	int          len;
 	clSnapshot_t *old;
+#ifdef __EMSCRIPTEN__
+	static clSnapshot_t newSnap;
+#else
 	clSnapshot_t newSnap;
+#endif
 	int          deltaNum;
 	int          oldMessageNum;
 	int          i, packetNum;
+
+#ifdef __EMSCRIPTEN__
+	if (!msg || !msg->data || msg->cursize < 8 || msg->readcount < 0 || msg->readcount > msg->cursize)
+	{
+		Com_DPrintf("ETJS CL_ParseSnapshot dropped (cursize=%d readcount=%d)\n",
+		           msg ? msg->cursize : -1, msg ? msg->readcount : -1);
+		return;
+	}
+#endif
 
 	// get the reliable sequence acknowledge number
 	// NOTE: now sent with all server to client messages
@@ -416,7 +478,29 @@ void CL_ParseSnapshot(msg_t *msg)
 	// message before we got to svc_snapshot
 	newSnap.serverCommandNum = clc.serverCommandSequence;
 
+#ifdef __EMSCRIPTEN__
+	{
+		static int etjsSnapLog;
+		if (etjsSnapLog < 8)
+		{
+			Com_DPrintf("ETJS CL_ParseSnapshot begin size=%d read=%d bit=%d\n",
+			           msg->cursize, msg->readcount, msg->bit);
+			etjsSnapLog++;
+		}
+	}
+#endif
+
 	newSnap.serverTime = MSG_ReadLong(msg);
+#ifdef __EMSCRIPTEN__
+	{
+		static int etjsAfterTime;
+		if (etjsAfterTime < 6)
+		{
+			Com_DPrintf("ETJS CL_ParseSnapshot after time %d\n", newSnap.serverTime);
+			etjsAfterTime++;
+		}
+	}
+#endif
 
 	newSnap.messageNum = clc.serverMessageSequence;
 
@@ -513,16 +597,32 @@ void CL_ParseSnapshot(msg_t *msg)
 	// read areamask
 	len = MSG_ReadByte(msg);
 
-	if (len < 0 || len > sizeof(newSnap.areamask))
+	if (len < 0 || len > (int)sizeof(newSnap.areamask))
 	{
+#ifdef __EMSCRIPTEN__
+		Com_Printf("ETJS CL_ParseSnapshot: Invalid size %d for areamask.\n", len);
+		return;
+#else
 		Com_Error(ERR_DROP, "CL_ParseSnapshot: Invalid size %d for areamask.", len);
 		return;
+#endif
 	}
 
 	MSG_ReadData(msg, &newSnap.areamask, len);
 
 	// read playerinfo
 	SHOWNET(msg, "playerstate");
+#ifdef __EMSCRIPTEN__
+	{
+		static int etjsPsLog;
+		if (etjsPsLog < 8)
+		{
+			Com_DPrintf("ETJS CL_ParseSnapshot playerstate old=%d read=%d\n",
+			           old ? 1 : 0, msg->readcount);
+			etjsPsLog++;
+		}
+	}
+#endif
 	if (old)
 	{
 		MSG_ReadDeltaPlayerstate(msg, &old->ps, &newSnap.ps);
@@ -532,9 +632,58 @@ void CL_ParseSnapshot(msg_t *msg)
 		MSG_ReadDeltaPlayerstate(msg, NULL, &newSnap.ps);
 	}
 
+#ifdef __EMSCRIPTEN__
+	{
+		static int etjsEntLog;
+		if (etjsEntLog < 8)
+		{
+			Com_DPrintf("ETJS CL_ParseSnapshot after ps read=%d overflowed=%d\n",
+			           msg->readcount, (int)msg->overflowed);
+			etjsEntLog++;
+		}
+	}
+#endif
 	// read packet entities
 	SHOWNET(msg, "packet entities");
+#ifdef __EMSCRIPTEN__
+	{
+		static int etjsEntStart;
+		if (etjsEntStart < 8)
+		{
+			Com_DPrintf("ETJS CL_ParseSnapshot ents start old=%d\n", old ? 1 : 0);
+			etjsEntStart++;
+		}
+	}
+#endif
 	CL_ParsePacketEntities(msg, old, &newSnap);
+#ifdef __EMSCRIPTEN__
+	{
+		static int etjsEntDone;
+		if (etjsEntDone < 8)
+		{
+			Com_DPrintf("ETJS CL_ParseSnapshot ents done n=%d\n", newSnap.numEntities);
+			etjsEntDone++;
+		}
+	}
+#endif
+
+#ifdef __EMSCRIPTEN__
+	if (msg->readcount > msg->cursize + 4 || msg->overflowed)
+	{
+		Com_DPrintf("ETJS CL_ParseSnapshot overflowed (read=%d size=%d valid=%d)\n",
+		           msg->readcount, msg->cursize, (int)newSnap.valid);
+		return;
+	}
+	{
+		static int etjsAfterEnts;
+		if (etjsAfterEnts < 8)
+		{
+			Com_DPrintf("ETJS CL_ParseSnapshot store valid=%d msg=%d\n",
+			           (int)newSnap.valid, newSnap.messageNum);
+			etjsAfterEnts++;
+		}
+	}
+#endif
 
 	// if not valid, dump the entire thing now that it has
 	// been properly read
@@ -553,13 +702,28 @@ void CL_ParseSnapshot(msg_t *msg)
 	{
 		oldMessageNum = newSnap.messageNum - (PACKET_BACKUP - 1);
 	}
+#ifdef __EMSCRIPTEN__
+	{
+		int cleared = 0;
+
+		for ( ; oldMessageNum < newSnap.messageNum && cleared < PACKET_BACKUP; oldMessageNum++, cleared++)
+		{
+			cl.snapshots[oldMessageNum & PACKET_MASK].valid = qfalse;
+		}
+	}
+#else
 	for ( ; oldMessageNum < newSnap.messageNum ; oldMessageNum++)
 	{
 		cl.snapshots[oldMessageNum & PACKET_MASK].valid = qfalse;
 	}
+#endif
 
 	// copy to the current good spot
+#ifdef __EMSCRIPTEN__
+	Com_Memcpy(&cl.snap, &newSnap, sizeof(cl.snap));
+#else
 	cl.snap      = newSnap;
+#endif
 	cl.snap.ping = 999;
 	// calculate ping time
 	for (i = 0 ; i < PACKET_BACKUP ; i++)
@@ -572,7 +736,11 @@ void CL_ParseSnapshot(msg_t *msg)
 		}
 	}
 	// save the frame off in the backup array for later delta comparisons
+#ifdef __EMSCRIPTEN__
+	Com_Memcpy(&cl.snapshots[cl.snap.messageNum & PACKET_MASK], &cl.snap, sizeof(cl.snap));
+#else
 	cl.snapshots[cl.snap.messageNum & PACKET_MASK] = cl.snap;
+#endif
 
 	if (cl_shownet->integer == 3)
 	{
@@ -582,6 +750,17 @@ void CL_ParseSnapshot(msg_t *msg)
 
 	cl.newSnapshots = qtrue;
 
+#ifdef __EMSCRIPTEN__
+	{
+		static int etjsSnapEnd;
+		if (etjsSnapEnd < 8)
+		{
+			Com_DPrintf("ETJS CL_ParseSnapshot copied valid=%d ping=%d\n",
+			           (int)cl.snap.valid, cl.snap.ping);
+			etjsSnapEnd++;
+		}
+	}
+	#endif
 	CL_SetSnapshotLerp();
 }
 
@@ -1144,7 +1323,12 @@ void CL_ParseServerMessage(msg_t *msg)
 	{
 		if (msg->readcount > msg->cursize)
 		{
+#ifdef __EMSCRIPTEN__
+			Com_DPrintf("ETJS parse: read past end of server message\n");
+			break;
+#else
 			Com_Error(ERR_DROP, "CL_ParseServerMessage: read past end of server message");
+#endif
 		}
 
 		cmd = MSG_ReadByte(msg);
@@ -1178,7 +1362,12 @@ void CL_ParseServerMessage(msg_t *msg)
 		switch (cmd)
 		{
 		default:
+#ifdef __EMSCRIPTEN__
+			Com_Printf("ETJS parse: illegible server message %d\n", cmd);
+			return;
+#else
 			Com_Error(ERR_DROP, "CL_ParseServerMessage: Illegible server message %d", cmd);
+#endif
 		case svc_nop:
 			break;
 		case svc_serverCommand:
@@ -1196,5 +1385,9 @@ void CL_ParseServerMessage(msg_t *msg)
 		}
 	}
 
+#ifdef __EMSCRIPTEN__
+	/* Binary leftover after a snapshot has been a crash source. */
+#else
 	CL_ParseBinaryMessage(msg);
+#endif
 }

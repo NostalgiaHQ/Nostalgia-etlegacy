@@ -21,7 +21,10 @@ FILE(GLOB COMMON_SRC_REMOVE
 LIST(REMOVE_ITEM COMMON_SRC ${COMMON_SRC_REMOVE})
 
 # Platform specific code for server and client
-if(UNIX)
+if(EMSCRIPTEN)
+	LIST(APPEND PLATFORM_SRC "src/sys/sys_unix.c")
+	LIST(APPEND PLATFORM_SRC "src/sys/con_passive.c")
+elseif(UNIX)
 	if(APPLE)
 		LIST(APPEND PLATFORM_SRC "src/sys/sys_osx.m")
 		SET_SOURCE_FILES_PROPERTIES("src/sys/sys_osx.m" PROPERTIES LANGUAGE C)

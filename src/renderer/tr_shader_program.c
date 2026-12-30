@@ -62,6 +62,11 @@ static shaderProgram_t *R_FindAvailableShaderProgram(void)
 
 void R_UseShaderProgram(shaderProgram_t *program)
 {
+#ifdef __EMSCRIPTEN__
+	/* GLES2 tessellator owns the bound program. ARB object API is absent. */
+	shaderProgramInfo.currentProgram = program;
+	return;
+#endif
 	if (program)
 	{
 		if (shaderProgramInfo.currentProgram != program)

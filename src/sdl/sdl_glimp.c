@@ -397,7 +397,11 @@ static void GLimp_InitCvars(void)
 	Cvar_GetAndDescribe("r_allowScreenSaver", "0", CVAR_ARCHIVE_ND | CVAR_LATCH | CVAR_UNSAFE,
 	                    "Allow screen to sleep while the game is running. Restart required.");
 
+#ifdef __EMSCRIPTEN__
+	r_allowSoftwareGL = Cvar_Get("r_allowSoftwareGL", "1", CVAR_LATCH);
+#else
 	r_allowSoftwareGL = Cvar_Get("r_allowSoftwareGL", "0", CVAR_LATCH);
+#endif
 	r_allowResize     = Cvar_Get("r_allowResize", "0", CVAR_ARCHIVE);
 
 	// Window cvars
@@ -501,7 +505,12 @@ static void GLimp_DetectAvailableModes(void)
 	{
 		if (!SDL_GetNumVideoDisplays())
 		{
+#ifdef __EMSCRIPTEN__
+			Com_Printf("No SDL video display (canvas) - skipping desktop mode probe\n");
+			return;
+#else
 			Com_Error(ERR_VID_FATAL, "There is no available display to open a game screen - %s", SDL_GetError());
+#endif
 		}
 
 		// Use the zero display index
@@ -982,10 +991,14 @@ static int GLimp_SetMode(glconfig_t *glConfig, int mode, qboolean fullscreen, qb
 		SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
 		// If not allowing software GL, demand accelerated
+#ifdef __EMSCRIPTEN__
+		SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 0);
+#else
 		if (!r_allowSoftwareGL->integer)
 		{
 			SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 1);
 		}
+#endif
 
 		main_window = SDL_CreateWindow(GlobalGameTitle, x, y, glConfig->vidWidth, glConfig->vidHeight, flags | SDL_WINDOW_SHOWN);
 
@@ -1118,6 +1131,13 @@ static qboolean GLimp_StartDriverAndSetMode(glconfig_t *glConfig, int mode, qboo
 		{
 			SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
 		}
+
+#ifdef __EMSCRIPTEN__
+		/* Keep SDL's keyboard handlers on the focusable game canvas. Attaching
+		 * them to window (the SDL Emscripten default) makes ET consume keys while
+		 * users select/copy startup logs or use the rest of the browser page. */
+		SDL_SetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT, "#canvas");
+#endif
 
 #ifdef WIN32
 		// This hint must be set before initializing the video subsystem.

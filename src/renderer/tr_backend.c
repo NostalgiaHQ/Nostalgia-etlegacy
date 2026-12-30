@@ -33,6 +33,12 @@
  */
 
 #include "tr_local.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+extern void glDepthRangef(float n, float f);
+int etjsInMatch;
+int etjsWorldPresents;
+#endif
 
 backEndData_t  *backEndData;
 backEndState_t backEnd;
@@ -100,15 +106,19 @@ void GL_SelectTexture(int unit)
 	{
 		glActiveTextureARB(GL_TEXTURE0_ARB);
 		Ren_LogComment("glActiveTextureARB( GL_TEXTURE0_ARB )\n");
+#ifndef __EMSCRIPTEN__
 		glClientActiveTextureARB(GL_TEXTURE0_ARB);
 		Ren_LogComment("glClientActiveTextureARB( GL_TEXTURE0_ARB )\n");
+#endif
 	}
 	else if (unit == 1)
 	{
 		glActiveTextureARB(GL_TEXTURE1_ARB);
 		Ren_LogComment("glActiveTextureARB( GL_TEXTURE1_ARB )\n");
+#ifndef __EMSCRIPTEN__
 		glClientActiveTextureARB(GL_TEXTURE1_ARB);
 		Ren_LogComment("glClientActiveTextureARB( GL_TEXTURE1_ARB )\n");
+#endif
 	}
 	else
 	{
@@ -198,6 +208,9 @@ void GL_TexEnv(int env)
 
 	glState.texEnv[glState.currenttmu] = env;
 
+#ifdef __EMSCRIPTEN__
+	return;
+#endif
 
 	switch (env)
 	{
@@ -341,6 +354,7 @@ void GL_State(unsigned long stateBits)
 	// fill/line mode
 	if (diff & GLS_POLYMODE_LINE)
 	{
+#ifndef __EMSCRIPTEN__
 		if (stateBits & GLS_POLYMODE_LINE)
 		{
 			glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
@@ -349,6 +363,7 @@ void GL_State(unsigned long stateBits)
 		{
 			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 		}
+#endif
 	}
 
 	// depthtest
@@ -365,6 +380,13 @@ void GL_State(unsigned long stateBits)
 	}
 
 	// alpha test
+#ifdef __EMSCRIPTEN__
+	if (diff & GLS_ATEST_BITS)
+	{
+		/* GLES2 has no alpha test; discard is in the fragment shader if needed. */
+	}
+	else
+#endif
 	if (diff & GLS_ATEST_BITS)
 	{
 		switch (stateBits & GLS_ATEST_BITS)
@@ -429,9 +451,11 @@ static void RB_Hyperspace(void)
  */
 static void SetViewportAndScissor(void)
 {
+#ifndef __EMSCRIPTEN__
 	glMatrixMode(GL_PROJECTION);
 	glLoadMatrixf(backEnd.viewParms.projectionMatrix);
 	glMatrixMode(GL_MODELVIEW);
+#endif
 
 	// set the window clipping
 	glViewport(backEnd.viewParms.viewportX, backEnd.viewParms.viewportY,
@@ -447,6 +471,47 @@ static void SetViewportAndScissor(void)
 void RB_BeginDrawingView(void)
 {
 	int clearBits = 0;
+
+#ifdef __EMSCRIPTEN__
+	{
+		int vx = backEnd.viewParms.viewportX;
+		int vy = backEnd.viewParms.viewportY;
+		int vw = backEnd.viewParms.viewportWidth;
+		int vh = backEnd.viewParms.viewportHeight;
+
+		backEnd.projection2D        = qfalse;
+		backEnd.isHyperspace        = qfalse;
+		backEnd.skyRenderedThisView = qfalse;
+		glState.faceCulling         = -1;
+		if (vw <= 0 || vh <= 0)
+		{
+			vx = 0;
+			vy = 0;
+			vw = glConfig.vidWidth;
+			vh = glConfig.vidHeight;
+		}
+		glViewport(vx, vy, vw, vh);
+		glScissor(vx, vy, vw, vh);
+		glEnable(GL_DEPTH_TEST);
+		/* glClear(GL_DEPTH_BUFFER_BIT) obeys the depth write mask. The 2D/UI
+		 * pass leaves it disabled, so clearing before restoring the mask keeps
+		 * stale world/weapon depth from the previous frame and punches the
+		 * clear colour through the next view. */
+		glDepthMask(GL_TRUE);
+		glDisable(GL_CULL_FACE);
+		if (backEnd.refdef.rdflags & RDF_NOWORLDMODEL)
+		{
+			glClear(GL_DEPTH_BUFFER_BIT);
+		}
+		else
+		{
+			glClearColor(118.f / 255.f, 158.f / 255.f, 208.f / 255.f, 1.f);
+			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		}
+		R_ES2_BeginView();
+		GL_State(GLS_DEFAULT);
+	}
+#else
 
 	// sync with gl if needed
 	if (r_finish->integer == 1 && !glState.finishCalled)
@@ -641,6 +706,7 @@ void RB_BeginDrawingView(void)
 	{
 		glDisable(GL_CLIP_PLANE0);
 	}
+#endif
 }
 
 /**
@@ -663,6 +729,16 @@ void RB_RenderDrawSurfList(drawSurf_t *drawSurfs, int numDrawSurfs)
 
 	// clear the z buffer, set the modelview, etc
 	RB_BeginDrawingView();
+#ifdef __EMSCRIPTEN__
+	{
+		static int surfLog;
+		if (surfLog < 8)
+		{
+			ri.Printf(PRINT_DEVELOPER, "RB_RenderDrawSurfList numDrawSurfs=%d\n", numDrawSurfs);
+			surfLog++;
+		}
+	}
+#endif
 
 	// draw everything
 	oldEntityNum          = -1;
@@ -678,6 +754,13 @@ void RB_RenderDrawSurfList(drawSurf_t *drawSurfs, int numDrawSurfs)
 
 	for (i = 0, drawSurf = drawSurfs ; i < numDrawSurfs ; i++, drawSurf++)
 	{
+#ifdef __EMSCRIPTEN__
+		if (!drawSurf->surface || (unsigned)*drawSurf->surface >= (unsigned)SF_NUM_SURFACE_TYPES
+		    || !rb_surfaceTable[*drawSurf->surface])
+		{
+			continue;
+		}
+#endif
 		if (drawSurf->sort == oldSort)
 		{
 			// fast path, same as previous sort
@@ -686,6 +769,12 @@ void RB_RenderDrawSurfList(drawSurf_t *drawSurfs, int numDrawSurfs)
 		}
 		oldSort = drawSurf->sort;
 		R_DecomposeSort(drawSurf->sort, &entityNum, &shader, &fogNum, &frontFace, &dlighted);
+#ifdef __EMSCRIPTEN__
+		if (!shader)
+		{
+			continue;
+		}
+#endif
 
 		// change the tess parameters if needed
 		// a "entityMergable" shader is a shader that can have surfaces from seperate
@@ -747,6 +836,21 @@ void RB_RenderDrawSurfList(drawSurf_t *drawSurfs, int numDrawSurfs)
 				R_TransformDlights(backEnd.refdef.num_dlights, backEnd.refdef.dlights, &backEnd.orientation);
 			}
 
+#ifdef __EMSCRIPTEN__
+			/* Model matrix consumed by R_ES2_DrawTess as u_mvp. */
+			if (oldDepthRange != depthRange)
+			{
+				if (depthRange)
+				{
+					glDepthRangef(0.f, 0.3f);
+				}
+				else
+				{
+					glDepthRangef(0.f, 1.f);
+				}
+				oldDepthRange = depthRange;
+			}
+#else
 			glLoadMatrixf(backEnd.orientation.modelMatrix);
 
 			// change depthrange if needed
@@ -762,6 +866,7 @@ void RB_RenderDrawSurfList(drawSurf_t *drawSurfs, int numDrawSurfs)
 				}
 				oldDepthRange = depthRange;
 			}
+#endif
 
 			oldEntityNum = entityNum;
 		}
@@ -780,6 +885,13 @@ void RB_RenderDrawSurfList(drawSurf_t *drawSurfs, int numDrawSurfs)
 	backEnd.currentEntity    = &tr.worldEntity;
 	backEnd.refdef.floatTime = originalTime;
 	backEnd.orientation      = backEnd.viewParms.world;
+#ifdef __EMSCRIPTEN__
+	if (depthRange)
+	{
+		glDepthRangef(0.f, 1.f);
+	}
+#endif
+#ifndef __EMSCRIPTEN__
 	R_TransformDlights(backEnd.refdef.num_dlights, backEnd.refdef.dlights, &backEnd.orientation);
 
 	glLoadMatrixf(backEnd.viewParms.world.modelMatrix);
@@ -793,6 +905,7 @@ void RB_RenderDrawSurfList(drawSurf_t *drawSurfs, int numDrawSurfs)
 
 	// darken down any stencil shadows
 	RB_ShadowFinish();
+#endif
 
 	// add light flares on lights that aren't obscured
 	RB_RenderFlares();
@@ -809,24 +922,34 @@ RENDER BACK END FUNCTIONS
  */
 void RB_SetGL2D(void)
 {
+	if (tess.numIndexes)
+	{
+		RB_EndSurface();
+	}
 	backEnd.projection2D = qtrue;
 	R_BindHudFBO();
 
 	// set 2D virtual screen size
 	glViewport(0, 0, glConfig.vidWidth, glConfig.vidHeight);
 	glScissor(0, 0, glConfig.vidWidth, glConfig.vidHeight);
+#ifdef __EMSCRIPTEN__
+	R_ES2_Set2D();
+#else
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
 	glOrtho(0, glConfig.vidWidth, glConfig.vidHeight, 0, 0, 1);
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
+#endif
 
 	GL_State(GLS_DEPTHTEST_DISABLE |
 	         GLS_SRCBLEND_SRC_ALPHA |
 	         GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA);
 
 	glDisable(GL_CULL_FACE);
+#ifndef __EMSCRIPTEN__
 	glDisable(GL_CLIP_PLANE0);
+#endif
 
 	// set time for 2D shaders
 	backEnd.refdef.time      = ri.Milliseconds();
@@ -867,6 +990,24 @@ void RE_StretchRaw(int x, int y, int w, int h, int cols, int rows, const byte *d
 		RB_SetGL2D();
 	}
 
+#ifdef __EMSCRIPTEN__
+	{
+		float verts[12] = {
+			(float)x, (float)y, 0,
+			(float)(x + w), (float)y, 0,
+			(float)(x + w), (float)(y + h), 0,
+			(float)x, (float)(y + h), 0
+		};
+		float uv[8] = {
+			0.5f / cols, 0.5f / rows,
+			(cols - 0.5f) / cols, 0.5f / rows,
+			(cols - 0.5f) / cols, (rows - 0.5f) / rows,
+			0.5f / cols, (rows - 0.5f) / rows
+		};
+		byte rgba[4] = { 255, 255, 255, 255 };
+		R_ES2_DrawQuad(verts, uv, rgba);
+	}
+#else
 	glColor3f(tr.identityLight, tr.identityLight, tr.identityLight);
 
 	glBegin(GL_QUADS);
@@ -879,6 +1020,7 @@ void RE_StretchRaw(int x, int y, int w, int h, int cols, int rows, const byte *d
 	glTexCoord2f(0.5f / cols, (rows - 0.5f) / rows);
 	glVertex2f(x, y + h);
 	glEnd();
+#endif
 
 	// Without binding a texture the cinematic will not be displayed correctly
 	GL_Bind(tr.defaultImage);
@@ -976,11 +1118,74 @@ const void *RB_SetColor(const void *data)
  * @param[in] data
  * @return
  */
+#ifdef __EMSCRIPTEN__
+static void RB_DrawPolyShaderES2(shader_t *shader, const polyVert_t *verts, int numVerts)
+{
+	int i;
+
+	if (!shader || !verts || numVerts < 3 || numVerts >= SHADER_MAX_VERTEXES)
+	{
+		return;
+	}
+	if (tess.numIndexes)
+	{
+		RB_EndSurface();
+	}
+	if (!backEnd.projection2D)
+	{
+		RB_SetGL2D();
+	}
+
+	backEnd.currentEntity = &backEnd.entity2D;
+	RB_BeginSurface(shader, 0);
+	for (i = 0; i < numVerts - 2; i++)
+	{
+		tess.indexes[tess.numIndexes++] = 0;
+		tess.indexes[tess.numIndexes++] = i + 1;
+		tess.indexes[tess.numIndexes++] = i + 2;
+	}
+	for (i = 0; i < numVerts; i++)
+	{
+		tess.xyz[i][0] = verts[i].xyz[0];
+		tess.xyz[i][1] = verts[i].xyz[1];
+		tess.xyz[i][2] = verts[i].xyz[2];
+		tess.texCoords[i][0][0] = verts[i].st[0];
+		tess.texCoords[i][0][1] = verts[i].st[1];
+		Com_Memcpy(tess.vertexColors[i], verts[i].modulate, sizeof(tess.vertexColors[i]));
+	}
+	tess.numVertexes = numVerts;
+	RB_EndSurface();
+}
+#endif
+
 const void *RB_StretchPic(const void *data)
 {
 	const stretchPicCommand_t *cmd = ( const stretchPicCommand_t * ) data;
 	shader_t                  *shader;
 	int                       numVerts, numIndexes;
+
+#ifdef __EMSCRIPTEN__
+	{
+		polyVert_t verts[4];
+		int        i;
+
+		for (i = 0; i < 4; i++)
+		{
+			verts[i].xyz[2] = 0.f;
+			Com_Memcpy(verts[i].modulate, backEnd.color2D, sizeof(verts[i].modulate));
+		}
+		verts[0].xyz[0] = verts[3].xyz[0] = cmd->x;
+		verts[1].xyz[0] = verts[2].xyz[0] = cmd->x + cmd->w;
+		verts[0].xyz[1] = verts[1].xyz[1] = cmd->y;
+		verts[2].xyz[1] = verts[3].xyz[1] = cmd->y + cmd->h;
+		verts[0].st[0] = verts[3].st[0] = cmd->s1;
+		verts[1].st[0] = verts[2].st[0] = cmd->s2;
+		verts[0].st[1] = verts[1].st[1] = cmd->t1;
+		verts[2].st[1] = verts[3].st[1] = cmd->t2;
+		RB_DrawPolyShaderES2(cmd->shader, verts, 4);
+	}
+	return (const void *)(cmd + 1);
+#endif
 
 	if (!backEnd.projection2D)
 	{
@@ -1059,6 +1264,11 @@ const void *RB_Draw2dPolys(const void *data)
 	shader_t              *shader;
 	int                   i;
 
+#ifdef __EMSCRIPTEN__
+	RB_DrawPolyShaderES2(cmd->shader, cmd->verts, cmd->numverts);
+	return ( const void * ) (cmd + 1);
+#endif
+
 	if (!backEnd.projection2D)
 	{
 		RB_SetGL2D();
@@ -1115,6 +1325,37 @@ const void *RB_RotatedPic(const void *data)
 	shader_t                  *shader;
 	int                       numVerts, numIndexes;
 	float                     angle;
+
+#ifdef __EMSCRIPTEN__
+	{
+		polyVert_t verts[4];
+		int        i;
+
+		for (i = 0; i < 4; i++)
+		{
+			Com_Memcpy(verts[i].modulate, backEnd.color2D, sizeof(verts[i].modulate));
+			verts[i].xyz[2] = 0.f;
+		}
+		angle = cmd->angle * M_TAU_F;
+		verts[0].xyz[0] = cmd->x + cos(angle) * cmd->w;
+		verts[0].xyz[1] = cmd->y + sin(angle) * cmd->h;
+		angle += 0.25f * M_TAU_F;
+		verts[1].xyz[0] = cmd->x + cos(angle) * cmd->w;
+		verts[1].xyz[1] = cmd->y + sin(angle) * cmd->h;
+		angle += 0.25f * M_TAU_F;
+		verts[2].xyz[0] = cmd->x + cos(angle) * cmd->w;
+		verts[2].xyz[1] = cmd->y + sin(angle) * cmd->h;
+		angle += 0.25f * M_TAU_F;
+		verts[3].xyz[0] = cmd->x + cos(angle) * cmd->w;
+		verts[3].xyz[1] = cmd->y + sin(angle) * cmd->h;
+		verts[0].st[0] = verts[3].st[0] = cmd->s1;
+		verts[1].st[0] = verts[2].st[0] = cmd->s2;
+		verts[0].st[1] = verts[1].st[1] = cmd->t1;
+		verts[2].st[1] = verts[3].st[1] = cmd->t2;
+		RB_DrawPolyShaderES2(cmd->shader, verts, 4);
+	}
+	return ( const void * ) (cmd + 1);
+#endif
 
 	if (!backEnd.projection2D)
 	{
@@ -1197,6 +1438,32 @@ const void *RB_StretchPicGradient(const void *data)
 	shader_t                  *shader;
 	int                       numVerts, numIndexes;
 
+#ifdef __EMSCRIPTEN__
+	{
+		polyVert_t verts[4];
+		int        i;
+
+		for (i = 0; i < 4; i++)
+		{
+			verts[i].xyz[2] = 0.f;
+		}
+		verts[0].xyz[0] = verts[3].xyz[0] = cmd->x;
+		verts[1].xyz[0] = verts[2].xyz[0] = cmd->x + cmd->w;
+		verts[0].xyz[1] = verts[1].xyz[1] = cmd->y;
+		verts[2].xyz[1] = verts[3].xyz[1] = cmd->y + cmd->h;
+		verts[0].st[0] = verts[3].st[0] = cmd->s1;
+		verts[1].st[0] = verts[2].st[0] = cmd->s2;
+		verts[0].st[1] = verts[1].st[1] = cmd->t1;
+		verts[2].st[1] = verts[3].st[1] = cmd->t2;
+		Com_Memcpy(verts[0].modulate, backEnd.color2D, sizeof(verts[0].modulate));
+		Com_Memcpy(verts[1].modulate, backEnd.color2D, sizeof(verts[1].modulate));
+		Com_Memcpy(verts[2].modulate, cmd->gradientColor, sizeof(verts[2].modulate));
+		Com_Memcpy(verts[3].modulate, cmd->gradientColor, sizeof(verts[3].modulate));
+		RB_DrawPolyShaderES2(cmd->shader, verts, 4);
+	}
+	return ( const void * ) (cmd + 1);
+#endif
+
 	if (!backEnd.projection2D)
 	{
 		RB_SetGL2D();
@@ -1276,7 +1543,12 @@ const void *RB_DrawSurfs(const void *data)
 	// finish any 2D drawing if needed
 	if (tess.numIndexes)
 	{
+#ifdef __EMSCRIPTEN__
+		tess.numIndexes  = 0;
+		tess.numVertexes = 0;
+#else
 		RB_EndSurface();
+#endif
 	}
 
 	cmd = ( const drawSurfsCommand_t * ) data;
@@ -1303,6 +1575,9 @@ const void *RB_DrawBuffer(const void *data)
 		return ( const void * ) (cmd + 1);
 	}
 
+#ifdef __EMSCRIPTEN__
+	(void)cmd;
+#else
 	glDrawBuffer(cmd->buffer);
 
 	// clear screen for debugging
@@ -1311,6 +1586,7 @@ const void *RB_DrawBuffer(const void *data)
 		glClearColor(1, 0, 0.5f, 1);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	}
+#endif
 
 	return ( const void * ) (cmd + 1);
 }
@@ -1442,12 +1718,24 @@ void RB_DrawBounds(vec3_t mins, vec3_t maxs)
  */
 const void *RB_SwapBuffers(const void *data)
 {
-	const swapBuffersCommand_t *cmd;
+	const swapBuffersCommand_t *cmd = ( const swapBuffersCommand_t * ) data;
+
+#ifdef __EMSCRIPTEN__
+	if (etjsInMatch)
+	{
+		etjsWorldPresents++;
+	}
+#endif
 
 	// finish any 2D drawing if needed
 	if (tess.numIndexes)
 	{
+#ifdef __EMSCRIPTEN__
+		tess.numIndexes  = 0;
+		tess.numVertexes = 0;
+#else
 		RB_EndSurface();
+#endif
 	}
 
 	// texture swapping test
@@ -1456,7 +1744,9 @@ const void *RB_SwapBuffers(const void *data)
 		RB_ShowImages();
 	}
 
+#ifndef __EMSCRIPTEN__
 	GL_CheckErrors();
+#endif
 
 	// If we are using a multisample fbo then blit it to a normal fbo first.
 	if (msMainFbo)
@@ -1465,13 +1755,17 @@ const void *RB_SwapBuffers(const void *data)
 	}
 	R_BindFBO(NULL);
 
+#ifndef __EMSCRIPTEN__
 	GL_CheckErrors();
+#endif
 
+#ifdef __EMSCRIPTEN__
+	/* No ARB fragment programs / FBO: skip the gamma blit path. */
+#else
 	RB_GammaScreen();
+#endif
 
 	R_DrawHudOnTop();
-
-	cmd = ( const swapBuffersCommand_t * ) data;
 
 	// we measure overdraw by reading back the stencil buffer and
 	// counting up the number of increments that have happened
@@ -1493,10 +1787,12 @@ const void *RB_SwapBuffers(const void *data)
 		ri.Hunk_FreeTempMemory(stencilReadback);
 	}
 
+#ifndef __EMSCRIPTEN__
 	if (!glState.finishCalled)
 	{
 		glFinish();
 	}
+#endif
 
 	Ren_LogComment("***************** RB_SwapBuffers *****************\n\n\n");
 
@@ -1552,12 +1848,43 @@ void RB_ExecuteRenderCommands(const void *data)
 {
 	int t1, t2;
 
+#ifdef __EMSCRIPTEN__
+	tess.numIndexes  = 0;
+	tess.numVertexes = 0;
+	tess.shader      = NULL;
+	R_ES2_BeginFrame();
+	{
+		static int etjsExecLog;
+		if (etjsExecLog < 5)
+		{
+			ri.Printf(PRINT_DEVELOPER, "ETJS RB_ExecuteRenderCommands %d inMatch=%d present=%d\n",
+			          etjsExecLog, etjsInMatch, etjsWorldPresents);
+			etjsExecLog++;
+		}
+	}
+#endif
+
 	t1 = ri.Milliseconds();
 
 	while (1)
 	{
+		int cmd;
 		data = PADP(data, sizeof(intptr_t));
-		switch (*( const int * ) data)
+#ifdef __EMSCRIPTEN__
+		Com_Memcpy(&cmd, data, sizeof(cmd));
+		if (etjsInMatch && etjsWorldPresents < 24)
+		{
+			static int etjsRcLog;
+			if (etjsRcLog < 32)
+			{
+				ri.Printf(PRINT_DEVELOPER, "ETJS RC cmd=%d present=%d\n", cmd, etjsWorldPresents);
+				etjsRcLog++;
+			}
+		}
+#else
+		cmd = *(const int *)data;
+#endif
+		switch (cmd)
 		{
 		case RC_SET_COLOR:
 			data = RB_SetColor(data);

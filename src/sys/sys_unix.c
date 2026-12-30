@@ -41,7 +41,9 @@
 #include "../qcommon/qcommon.h"
 #include "sys_local.h"
 
+#ifndef __EMSCRIPTEN__
 #include <execinfo.h>
+#endif
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/stat.h>

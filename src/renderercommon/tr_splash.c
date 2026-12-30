@@ -108,6 +108,10 @@ void R_InitSplash(void)
 void R_DrawSplash(void)
 {
 	float x, y, w, h;
+#ifdef __EMSCRIPTEN__
+	/* No ET Legacy branding on the connect/load path. */
+	return;
+#endif
 	if (!splashImage)
 	{
 		return;

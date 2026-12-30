@@ -33,6 +33,9 @@
  * @brief Client main loop
  */
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/em_asm.h>
+#endif
 #include "client.h"
 #include "snd_local.h"
 
@@ -1579,6 +1582,16 @@ static void CL_CheckForResend(void)
 				Q_SafeNetString(info, MAX_INFO_STRING, qtrue);
 			}
 
+#ifdef __EMSCRIPTEN__
+			if (!Info_ValueForKey(info, "rate")[0])
+			{
+				Info_SetValueForKey(info, "rate", "25000");
+			}
+			if (!Info_ValueForKey(info, "snaps")[0])
+			{
+				Info_SetValueForKey(info, "snaps", "20");
+			}
+#endif
 			Info_SetValueForKey(info, "protocol", va("%i", PROTOCOL_VERSION));
 			Info_SetValueForKey(info, "qport", va("%i", port));
 			Info_SetValueForKey(info, "challenge", va("%i", clc.challenge));
@@ -2187,10 +2200,15 @@ void CL_PacketEvent(const netadr_t *from, msg_t *msg)
 		return;
 	}
 
-	if (msg->cursize >= 4 && *( int * ) msg->data == -1)
+	if (msg->cursize >= 4)
 	{
-		CL_ConnectionlessPacket(from, msg);
-		return;
+		int ident;
+		Com_Memcpy(&ident, msg->data, 4);
+		if (ident == -1)
+		{
+			CL_ConnectionlessPacket(from, msg);
+			return;
+		}
 	}
 
 	clc.lastPacketTime = cls.realtime;
@@ -2228,7 +2246,11 @@ void CL_PacketEvent(const netadr_t *from, msg_t *msg)
 	// track the last message received so it can be returned in
 	// client messages, allowing the server to detect a dropped
 	// gamestate
-	clc.serverMessageSequence = LittleLong(*( int * ) msg->data);
+	{
+		int seq;
+		Com_Memcpy(&seq, msg->data, 4);
+		clc.serverMessageSequence = LittleLong(seq);
+	}
 
 	clc.lastPacketTime = cls.realtime;
 	CL_ParseServerMessage(msg);
@@ -2512,6 +2534,18 @@ void CL_Frame(int msec)
 		return;
 	}
 
+#ifdef __EMSCRIPTEN__
+	if (uivm && cls.state == CA_ACTIVE
+	    && VM_Call(uivm, UI_GET_ACTIVE_MENU) == UIMENU_MAIN)
+	{
+		VM_Call(uivm, UI_SET_ACTIVE_MENU, UIMENU_NONE);
+	}
+	else if (uivm && cls.state == CA_DISCONNECTED && !(cls.keyCatchers & KEYCATCH_UI)
+	         && !com_sv_running->integer && Cvar_VariableIntegerValue("etjs_splash") == 2)
+	{
+		VM_Call(uivm, UI_SET_ACTIVE_MENU, UIMENU_MAIN);
+	}
+#else
 	if (cls.state == CA_DISCONNECTED && !(cls.keyCatchers & KEYCATCH_UI)
 	    && !com_sv_running->integer)
 	{
@@ -2519,6 +2553,7 @@ void CL_Frame(int msec)
 		S_StopAllSounds();
 		VM_Call(uivm, UI_SET_ACTIVE_MENU, UIMENU_MAIN);
 	}
+#endif
 
 	if (clc.demo.playing && cl_timedemo && cl_timedemo->integer)
 	{
@@ -2550,14 +2585,29 @@ void CL_Frame(int msec)
 	// let the download system run its loop quick if there are open sockets
 	Com_WebDownloadLoop();
 
+#ifdef __EMSCRIPTEN__
+	if (cls.state == CA_ACTIVE)
+	{
+		static int etjsClFrameLog;
+		if (etjsClFrameLog < 16)
+		{
+			Com_DPrintf("ETJS CL_Frame active %d before SendCmd\n", etjsClFrameLog);
+			etjsClFrameLog++;
+		}
+	}
+#endif
 	// send intentions now
 	CL_SendCmd();
 
 	// resend a connection request if necessary
 	CL_CheckForResend();
 
+#ifdef __EMSCRIPTEN__
+	/* Shared match only — do not phone home to ET Legacy MOTD/master. */
+#else
 	// request motd and update data from the master server
 	CL_RequestMasterData(qfalse);
+#endif
 
 	// decide on the serverTime to render
 	CL_SetCGameTime();
@@ -2978,7 +3028,13 @@ void CL_RegisterConsoleFont(void)
 	}
 
 	Com_Memset(&cls.etIconFont, 0, sizeof(cls.etIconFont));
+#ifdef __EMSCRIPTEN__
+	/* Browser builds use the original pre-rendered font data from pak0; the
+	 * ETLegacy TTFs require FreeType, which is intentionally not linked. */
+	re.RegisterFont("ariblk", smallCharHeight, &cls.etIconFont, qfalse);
+#else
 	re.RegisterFont("ETL-icon-font", smallCharHeight, &cls.etIconFont, qfalse);
+#endif
 }
 
 
@@ -3127,6 +3183,33 @@ void CL_InitRef(void)
 
 //===========================================================================================
 
+#ifdef __EMSCRIPTEN__
+static void CL_EtjsJoin_f(void)
+{
+	const char *addr = Cvar_VariableString("etjs_connect");
+	const char *name = Cvar_VariableString("name");
+	int handled;
+
+	if (!addr || !addr[0])
+	{
+		addr = "127.0.0.1:27961";
+	}
+	Com_DPrintf("ETJS join name=%s connect=%s\n", name ? name : "", addr);
+	handled = EM_ASM_INT({
+		if (Module['etjsWakeAndJoin'])
+		{
+			Module['etjsWakeAndJoin'](UTF8ToString($0));
+			return 1;
+		}
+		return 0;
+	}, addr);
+	if (!handled)
+	{
+		Cbuf_AddText(va("connect %s\n", addr));
+	}
+}
+#endif
+
 /**
  * @brief CL_Init
  */
@@ -3156,6 +3239,29 @@ void CL_Init(void)
 	Cvar_Get("etl_bUUID", ETLEGACY_VERSION_ID, CVAR_USERINFO | CVAR_ROM | CVAR_NOTABCOMPLETE);
 	#endif
 	// register our commands
+#ifdef __EMSCRIPTEN__
+	Cvar_Get("etjs_connect", "127.0.0.1:27961", 0);
+	Cvar_Get("etjs_ingame", "0", 0);
+	Cvar_Get("etjs_uiopen", "0", 0);
+	Cvar_Get("etjs_intermission", "0", 0);
+	Cvar_Get("etjs_dead", "0", 0);
+	Cvar_Get("etjs_fwd", "0", 0);
+	Cvar_Get("etjs_right", "0", 0);
+	Cvar_Get("etjs_up", "0", 0);
+	Cvar_Get("etjs_atk", "0", 0);
+	Cvar_Get("etjs_yaw", "0", 0);
+	Cvar_Get("etjs_pitch", "0", 0);
+	Cvar_Get("etjs_ox", "0", 0);
+	Cvar_Get("etjs_oy", "0", 0);
+	Cvar_Get("etjs_resetlook", "0", 0);
+	/* The official Steam/Splash Damage data has no startup movie. Enter the
+	 * authentic main menu directly instead of inventing a logo reel. */
+	Cvar_Get("etjs_splash", "2", 0);
+	Cvar_Set("etjs_splash", "2");
+	Cvar_Get("etjs_containui", "1", 0);
+	Cvar_Get("etjs_menucount", "0", 0);
+	Cmd_AddCommand("etjs_joingame", CL_EtjsJoin_f, "Join the shared ETJS match.");
+#endif
 	Cmd_AddCommand("cmd", CL_ForwardToServer_f, "Executes a reliable server command.");
 	Cmd_AddCommand("configstrings", CL_Configstrings_f, "Prints configstrings.");
 	Cmd_AddCommand("clientinfo", CL_Clientinfo_f, "Prints client info.");

@@ -177,10 +177,10 @@ void UI_DrawLoadPanel(qboolean ownerdraw, qboolean uihack)
 	if (!bg_loadscreeninited)
 	{
 		RegisterSharedFonts();
-
 		BG_PanelButtonsSetup(loadpanelButtons);
+#ifndef __EMSCRIPTEN__
 		C_PanelButtonsSetup(loadpanelButtons, Cui_WideXoffset());   // convert to possible widescreen coordinates..
-
+#endif
 		bg_loadscreeninited = qtrue;
 	}
 
@@ -429,5 +429,15 @@ void UI_LoadPanel_RenderLoadingText(panel_button_t *button)
 		{
 			p1++;
 		}
+	}
+
+	/* The connection state is the final line in buff and is not followed by a
+	 * newline. Paint that tail as well; otherwise "Awaiting connection",
+	 * "Awaiting challenge", and "Awaiting gamestate" are all calculated but
+	 * never displayed. */
+	if (*p2)
+	{
+		Text_Paint_Ext(button->rect.x + 4, y, button->font->scalex, button->font->scaley,
+		               button->font->colour, p2, 0, 0, 0, button->font->font);
 	}
 }

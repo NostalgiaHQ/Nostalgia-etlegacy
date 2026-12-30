@@ -123,12 +123,19 @@ void CG_DrawInformation(qboolean forcerefresh)
 
 	ms = trap_Milliseconds();
 
+#ifndef __EMSCRIPTEN__
 	if (ms < nextcall)
 	{
 		return;
 	}
 
 	nextcall = ms + 250;
+#else
+	/* The browser clears letterbox/pillarbox pixels at the start of every
+	 * frame, so redraw the official loading panel every frame as well. */
+	(void)nextcall;
+	(void)ms;
+#endif
 
 	// loadpanel: erase the screen now, because otherwise the "awaiting challenge"-UI-screen is still visible behind the client-version of it (the one with the progressbar),..
 	// ..and we do not want a flickering screen (on widescreens).

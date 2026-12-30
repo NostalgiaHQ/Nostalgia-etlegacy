@@ -2190,6 +2190,12 @@ void CG_DrawDemoMessage(hudComponent_t *comp)
 	char demostatus[128];
 	char wavestatus[128];
 
+#ifdef __EMSCRIPTEN__
+	/* ETJS does not expose demo/wave recording.  The legacy HUD preview state can
+	 * otherwise leave a misleading red RECORD marker permanently on screen. */
+	return;
+#endif
+
 	if (!cl_demorecording.integer && !cl_waverecording.integer && !cg.demoPlayback && !cg.generatingNoiseHud)
 	{
 		return;
@@ -2327,6 +2333,9 @@ int CG_DrawField(int x, int y, int width, int value, int charWidth, int charHeig
  */
 void CG_DrawLivesLeft(hudComponent_t *comp)
 {
+	float helmetY = comp->location.y;
+	float helmetH = comp->location.h;
+
 	if (cg.snap->ps.persistant[PERS_TEAM] == TEAM_SPECTATOR)
 	{
 		return;
@@ -2342,7 +2351,17 @@ void CG_DrawLivesLeft(hudComponent_t *comp)
 		return;
 	}
 
-	CG_DrawPic(comp->location.x, comp->location.y, comp->location.w, comp->location.h, cg.snap->ps.persistant[PERS_TEAM] == TEAM_ALLIES ? cgs.media.hudAlliedHelmet : cgs.media.hudAxisHelmet);
+#ifdef __EMSCRIPTEN__
+	/* ETLegacy's widescreen correction preserves HUD image aspect on wide
+	 * canvases, but not on canvases narrower than 4:3. Keep the 64x32 lives
+	 * texture at its authored 2:1 aspect and center it in the configured slot. */
+	if (cgs.screenYScale > cgs.screenXScale)
+	{
+		helmetH *= cgs.screenXScale / cgs.screenYScale;
+		helmetY += (comp->location.h - helmetH) * 0.5f;
+	}
+#endif
+	CG_DrawPic(comp->location.x, helmetY, comp->location.w, helmetH, cg.snap->ps.persistant[PERS_TEAM] == TEAM_ALLIES ? cgs.media.hudAlliedHelmet : cgs.media.hudAxisHelmet);
 
 	CG_DrawField(comp->location.w - 4, comp->location.y, 3, cg.snap->ps.persistant[PERS_RESPAWNS_LEFT], 14, 20, qtrue, qtrue);
 }
@@ -4417,6 +4436,32 @@ void CG_ComputeComponentPositions(hudStucture_t *hud)
 	}
 
 	hud->computed = qtrue;
+}
+
+/**
+ * @brief Invalidate cached widescreen anchors after a live viewport resize.
+ */
+void CG_InvalidateHudPositions(void)
+{
+	unsigned int i, j;
+
+	for (i = 0; i < hudData.count; i++)
+	{
+		hudStucture_t *hud = hudData.list[i];
+
+		if (!hud)
+		{
+			continue;
+		}
+		hud->computed = qfalse;
+		for (j = 0; j < HUD_COMPONENTS_NUM; j++)
+		{
+			if (hud->components[j])
+			{
+				hud->components[j]->computed = qfalse;
+			}
+		}
+	}
 }
 
 static ID_INLINE qboolean CG_Hud_HasParent(hudComponent_t *comp, hudComponent_t *has)

@@ -217,6 +217,18 @@ qboolean UI_ConsoleCommand(int realTime)
  */
 void UI_AdjustFrom640(float *x, float *y, float *w, float *h)
 {
+#ifdef __EMSCRIPTEN__
+	float scale = MIN((float)uiInfo.uiDC.glconfig.vidWidth / 640.0f,
+	                  (float)uiInfo.uiDC.glconfig.vidHeight / 480.0f);
+	float xbias = (uiInfo.uiDC.glconfig.vidWidth - 640.0f * scale) * 0.5f;
+	float ybias = (uiInfo.uiDC.glconfig.vidHeight - 480.0f * scale) * 0.5f;
+
+	*x = *x * scale + xbias;
+	*y = *y * scale + ybias;
+	*w *= scale;
+	*h *= scale;
+	return;
+#else
 	// expect valid pointers
 	*x *= uiInfo.uiDC.xscale;
 	*y *= uiInfo.uiDC.yscale;
@@ -229,6 +241,7 @@ void UI_AdjustFrom640(float *x, float *y, float *w, float *h)
 		*x *= RATIO43 / uiInfo.uiDC.glconfig.windowAspect;
 		*w *= RATIO43 / uiInfo.uiDC.glconfig.windowAspect;
 	}
+#endif
 }
 
 /*

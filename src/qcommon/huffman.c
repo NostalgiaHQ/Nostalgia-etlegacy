@@ -528,7 +528,11 @@ void Huff_offsetTransmit(huff_t *huff, int ch, byte *fout, int *offset, int maxo
 void Huff_Decompress(msg_t *mbuf, int offset)
 {
 	int    ch, cch, i, j, size;
+#ifdef __EMSCRIPTEN__
+	static byte seq[65536];
+#else
 	byte   seq[65536];
+#endif
 	byte   *buffer;
 	huff_t huff;
 

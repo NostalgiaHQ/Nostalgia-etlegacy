@@ -2393,6 +2393,11 @@ qboolean Item_Parse(int handle, itemDef_t *item)
 			continue;
 		}
 
+		if (!key->func)
+		{
+			PC_SourceError(handle, "null parse func for menu item keyword %s", token.string);
+			return qfalse;
+		}
 		if (!key->func(item, handle))
 		{
 			PC_SourceError(handle, "couldn't parse menu item keyword %s", token.string);
@@ -3215,11 +3220,18 @@ qboolean Menu_Parse(int handle, menuDef_t *menu)
 
 	if (!trap_PC_ReadToken(handle, &token))
 	{
+#ifdef __EMSCRIPTEN__
+		Com_DPrintf("ETJS Menu_Parse no token handle=%d str='%s' type=%d\n",
+		           handle, token.string, token.type);
+#endif
 		return qfalse;
 	}
 
 	if (*token.string != '{')
 	{
+#ifdef __EMSCRIPTEN__
+		Com_DPrintf("ETJS Menu_Parse expected { got '%s' type=%d\n", token.string, token.type);
+#endif
 		return qfalse;
 	}
 
@@ -3244,6 +3256,11 @@ qboolean Menu_Parse(int handle, menuDef_t *menu)
 			continue;
 		}
 
+		if (!key->func)
+		{
+			PC_SourceError(handle, "null parse func for menu keyword %s", token.string);
+			return qfalse;
+		}
 		if (!key->func((itemDef_t *)menu, handle))
 		{
 			PC_SourceError(handle, "couldn't parse menu keyword %s", token.string);

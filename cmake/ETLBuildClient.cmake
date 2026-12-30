@@ -63,7 +63,13 @@ set_target_properties(etl PROPERTIES
 	MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/misc/Info.plist
 )
 
-if((UNIX OR ETL_ARM) AND NOT APPLE AND NOT ANDROID)
+if(EMSCRIPTEN)
+	set_target_properties(etl PROPERTIES
+		OUTPUT_NAME "etjs"
+		SUFFIX ".js"
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/../web/client"
+	)
+elseif((UNIX OR ETL_ARM) AND NOT APPLE AND NOT ANDROID)
 	set_target_properties(etl PROPERTIES SUFFIX "${BIN_SUFFIX}")
 endif()
 

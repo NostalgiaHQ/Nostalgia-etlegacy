@@ -35,6 +35,7 @@
 
 #include "ui_shared.h"
 #include "ui_local.h"    // For CS settings/retrieval
+#include "../qcommon/q_unicode.h"
 
 scrollInfo_t scrollInfo;
 
@@ -61,7 +62,15 @@ int       modalMenuCount = 0;
 qboolean debugMode            = qfalse;
 int      lastListBoxClickTime = 0;
 
-#ifdef CGAMEDLL
+#if defined(__EMSCRIPTEN__)
+/* ETJS exposes the useful stock main, options, chat, voice, class, team and
+ * in-game menus together. Their macro-expanded item definitions exceed the
+ * historical fixed pools. The statically linked cgame and UI both compile
+ * ui_shared.c and export the same symbols, so the browser linker may select
+ * either copy. Give both copies the same bounded size to make the result
+ * independent of static-library link order. Native builds stay unchanged. */
+#define MEM_POOL_SIZE (16 * 1024 * 1024)
+#elif defined(CGAMEDLL)
 #if ARCH_X86
 #define MEM_POOL_SIZE (128 * 1024)
 #else
@@ -85,6 +94,11 @@ static qboolean outOfMemory;
  */
 void Cui_WideRect(rectDef_t *rect)
 {
+#ifdef __EMSCRIPTEN__
+	/* Browser menus remain in 640x480 space and are transformed at draw time,
+	 * so a later resize cannot leave physical coordinates baked into items. */
+	(void)rect;
+#else
 	rect->x *= DC->xscale;
 	rect->y *= DC->yscale;
 	rect->w *= DC->xscale;
@@ -95,6 +109,7 @@ void Cui_WideRect(rectDef_t *rect)
 		rect->x *= RATIO43 / DC->glconfig.windowAspect;
 		rect->w *= RATIO43 / DC->glconfig.windowAspect;
 	}
+#endif
 }
 
 /**
@@ -105,7 +120,11 @@ void Cui_WideRect(rectDef_t *rect)
  */
 float Cui_WideX(float x)
 {
+#ifdef __EMSCRIPTEN__
+	return x;
+#else
 	return (DC->glconfig.windowAspect <= RATIO43) ? x : x * (DC->glconfig.windowAspect * RPRATIO43);  // aspect ratio / (4/3)
+#endif
 }
 
 /**
@@ -113,7 +132,11 @@ float Cui_WideX(float x)
  */
 float Cui_WideXoffset(void)
 {
+#ifdef __EMSCRIPTEN__
+	return 0.0f;
+#else
 	return (DC->glconfig.windowAspect <= RATIO43) ? 0.0f : ((640.0f * (DC->glconfig.windowAspect * RPRATIO43)) - 640.0f) * 0.5f;
+#endif
 }
 
 /**
@@ -124,21 +147,32 @@ float Cui_WideXoffset(void)
 void *UI_Alloc(int size)
 {
 	char *p;
+	int  alignedSize;
 
-	if (allocPoint + size > MEM_POOL_SIZE)
+	if (size <= 0 || size > MEM_POOL_SIZE - 15)
 	{
-		outOfMemory = qtrue;
-		if (DC->Print)
+		if (!outOfMemory && DC->Print)
 		{
-			DC->Print(S_COLOR_RED "UI_Alloc: Failure. UI out of memory!\n");
+			DC->Print(S_COLOR_RED "UI_Alloc: invalid allocation request.\n");
 		}
-
+		outOfMemory = qtrue;
+		return NULL;
+	}
+	alignedSize = (size + 15) & ~15;
+	if (alignedSize > MEM_POOL_SIZE - allocPoint)
+	{
+		if (!outOfMemory && DC->Print)
+		{
+			DC->Print("%s", va(S_COLOR_RED "UI_Alloc: out of memory (used %d, requested %d, capacity %d).\n",
+			                   allocPoint, alignedSize, MEM_POOL_SIZE));
+		}
+		outOfMemory = qtrue;
 		return NULL;
 	}
 
 	p = &memoryPool[allocPoint];
 
-	allocPoint += (size + 15) & ~15;
+	allocPoint += alignedSize;
 
 	return p;
 }
@@ -614,6 +648,17 @@ qboolean FileExists(const char *filename)
  */
 void AdjustFrom640(float *x, float *y, float *w, float *h)
 {
+#ifdef __EMSCRIPTEN__
+	float scale = MIN((float)DC->glconfig.vidWidth / 640.0f,
+	                  (float)DC->glconfig.vidHeight / 480.0f);
+	float xbias = (DC->glconfig.vidWidth - 640.0f * scale) * 0.5f;
+	float ybias = (DC->glconfig.vidHeight - 480.0f * scale) * 0.5f;
+
+	*x = *x * scale + xbias;
+	*y = *y * scale + ybias;
+	*w *= scale;
+	*h *= scale;
+#else
 	*x *= DC->xscale;
 	*y *= DC->yscale;
 	*w *= DC->xscale;
@@ -625,6 +670,7 @@ void AdjustFrom640(float *x, float *y, float *w, float *h)
 		*x *= RATIO43 / DC->glconfig.windowAspect;
 		*w *= RATIO43 / DC->glconfig.windowAspect;
 	}
+#endif
 }
 
 /**
@@ -1963,6 +2009,34 @@ void C_PanelButtonsSetup(panel_button_t **buttons, float xoffset)
 /**
  * @brief Registers fonts shared between cgame and ui to either defaults or user-defined custom fonts
  */
+#ifdef __EMSCRIPTEN__
+void RE_RegisterFont(const char *fontName, int pointSize, void *output, qboolean extended);
+
+qboolean UI_RegisterFontDirect(const char *fontName, int pointSize, fontHelper_t *font, qboolean extended)
+{
+	if (!font || !fontName || !fontName[0])
+	{
+		return qfalse;
+	}
+
+	Q_UTF8_FreeFont(font);
+	if (extended)
+	{
+		font->fontData = Com_Allocate(sizeof(fontInfo_extra_t));
+		Com_Memset(font->fontData, 0, sizeof(fontInfo_extra_t));
+		font->GetGlyph = Q_UTF8_GetGlyphExtended;
+	}
+	else
+	{
+		font->fontData = Com_Allocate(sizeof(fontInfo_t));
+		Com_Memset(font->fontData, 0, sizeof(fontInfo_t));
+		font->GetGlyph = Q_UTF8_GetGlyphVanilla;
+	}
+	RE_RegisterFont(fontName, pointSize, font->fontData, extended);
+	return ((fontInfo_t *)font->fontData)->glyphs[0].glyph != 0;
+}
+#endif
+
 void RegisterSharedFonts(void)
 {
 	fontTableEntry_t fontTable[FONT_TABLE_NUMFONTS] =
@@ -1981,11 +2055,20 @@ void RegisterSharedFonts(void)
 	{
 		fontTableEntry_t *entry = &fontTable[i];
 		trap_Cvar_VariableStringBuffer(entry->cvarName, buf, sizeof(buf));
+#ifdef __EMSCRIPTEN__
+		if (buf[0] == 0 || !UI_RegisterFontDirect(buf, entry->pointSize, entry->font,
+		                                          DC->etLegacyClient >= UNICODE_SUPPORT_VERSION))
+		{
+			UI_RegisterFontDirect(entry->defaultFont, entry->pointSize, entry->font,
+			                      DC->etLegacyClient >= UNICODE_SUPPORT_VERSION);
+		}
+#else
 		if (buf[0] == 0 || !Q_UTF8_RegisterFont(buf, entry->pointSize, entry->font,
 		                                        DC->etLegacyClient >= UNICODE_SUPPORT_VERSION, &trap_R_RegisterFont))
 		{
 			Q_UTF8_RegisterFont(entry->defaultFont, entry->pointSize, entry->font,
 			                    DC->etLegacyClient >= UNICODE_SUPPORT_VERSION, &trap_R_RegisterFont);
 		}
+#endif
 	}
 }

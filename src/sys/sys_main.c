@@ -66,6 +66,12 @@
 #include <CoreFoundation/CoreFoundation.h>
 #endif
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+extern qboolean com_fullyInitialized;
+void Com_InitSmallZoneMemory(void);
+#endif
+
 #ifdef __ANDROID__
 #include <jni.h>
 qboolean call_copyIntoAPPDirectory(JNIEnv *env, jobject javaObject, const char *filename)
@@ -610,6 +616,13 @@ void Sys_Error(const char *error, ...)
 	va_start(argptr, error);
 	Q_vsnprintf(string, sizeof(string), error, argptr);
 	va_end(argptr);
+
+#ifdef __EMSCRIPTEN__
+	/* Do not abort() — that sets Module.ABORT and the rAF loop never
+	 * runs, which is the frozen splash. Print and return to the loop. */
+	fprintf(stderr, "Sys_Error: %s\n", string);
+	return;
+#endif
 
 #ifdef USE_WINDOWS_CONSOLE
 	Conbuf_AppendText(string);
@@ -1279,12 +1292,45 @@ void Sys_SetUpConsoleAndSignals(void)
 /**
  * @brief Main game loop
  */
+#ifdef __EMSCRIPTEN__
+static void Sys_EmscriptenFrame(void)
+{
+	static int frames;
+	static int inFrame;
+
+	if (inFrame)
+	{
+		return;
+	}
+	if (!com_fullyInitialized)
+	{
+		return;
+	}
+	if (frames < 5)
+	{
+		Com_DPrintf("ETJS mainloop %d\n", frames);
+		frames++;
+	}
+	inFrame = 1;
+	Com_Frame();
+	inFrame = 0;
+}
+#endif
+
 static int Sys_GameLoop(void)
 {
 	int return_code = EXIT_SUCCESS;
 #ifdef ETLEGACY_DEBUG
 	int startTime, endTime, totalMsec, countMsec;
 	totalMsec = countMsec = 0;
+#endif
+
+#ifdef __EMSCRIPTEN__
+	/* simulateInfiniteLoop=0: callMain is invoked from a Promise
+	 * (onRuntimeInitialized). A non-local unwind there is swallowed
+	 * and the rAF loop never starts, leaving the splash frozen. */
+	emscripten_set_main_loop(Sys_EmscriptenFrame, 0, 0);
+	return 0;
 #endif
 
 #ifdef __clang__
@@ -1433,6 +1479,14 @@ int main(int argc, char **argv)
 	// Concatenate the command line for passing to Com_Init
 	Sys_BuildCommandLine(argc, argv, commandLine, sizeof(commandLine));
 	Sys_SetUpConsoleAndSignals();
+
+#ifdef __EMSCRIPTEN__
+	/* Install the rAF loop before Com_Init. callMain runs inside a
+	 * Promise; an error unwind after R_Init used to skip Sys_GameLoop
+	 * and leave the splash frozen. */
+	emscripten_set_main_loop(Sys_EmscriptenFrame, 0, 0);
+	Com_InitSmallZoneMemory();
+#endif
 
 	Com_Init(commandLine);
 

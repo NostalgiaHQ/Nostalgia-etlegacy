@@ -36,6 +36,10 @@
 #include "q_shared.h"
 #include "qcommon.h"
 #include <setjmp.h>
+#ifdef __EMSCRIPTEN__
+#include <stdio.h>
+#include <stdlib.h>
+#endif
 
 #ifndef DEDICATED
 #include "../sys/sys_local.h"
@@ -73,6 +77,11 @@ int demo_protocols[] =
 // #define MAX_NUM_ARGVS   50
 
 #define MIN_DEDICATED_COMHUNKMEGS   1
+#ifdef __EMSCRIPTEN__
+#define MIN_COMHUNKMEGS             48
+#define DEF_COMHUNKMEGS             128
+#define DEF_COMZONEMEGS             16
+#else
 #define MIN_COMHUNKMEGS             64
 
 #ifdef FEATURE_RENDERER2
@@ -85,6 +94,7 @@ int demo_protocols[] =
 #define DEF_COMZONEMEGS             24
 #else
 #define DEF_COMZONEMEGS             64
+#endif
 #endif
 
 #define DEF_COMHUNKMEGS_S           XSTRING(DEF_COMHUNKMEGS)
@@ -498,7 +508,11 @@ quake3 set test blah + map test
 ============================================================================
 */
 
+#ifdef __EMSCRIPTEN__
+#define MAX_CONSOLE_LINES   96 // the page starts the game with a long command line
+#else
 #define MAX_CONSOLE_LINES   32
+#endif
 int  com_numConsoleLines;
 char *com_consoleLines[MAX_CONSOLE_LINES];
 
@@ -1191,6 +1205,9 @@ void *Z_TagMalloc(size_t size, int tag)
 {
 #endif
 	size_t     extra;
+#ifdef __EMSCRIPTEN__
+	size_t     origSize = size;
+#endif
 	memblock_t *start, *rover, *new, *base;
 	memzone_t  *zone;
 
@@ -1200,6 +1217,20 @@ void *Z_TagMalloc(size_t size, int tag)
 	}
 
 	zone = GetZoneFromTag(tag);
+#ifdef __EMSCRIPTEN__
+	if (!zone)
+	{
+		if (tag == TAG_SMALL && mainzone)
+		{
+#ifdef ZONE_DEBUG
+			return Z_TagMallocDebug(origSize, TAG_GENERAL, label, file, line);
+#else
+			return Z_TagMalloc(origSize, TAG_GENERAL);
+#endif
+		}
+		return NULL;
+	}
+#endif
 
 #ifdef ZONE_DEBUG
 	allocSize = size;
@@ -1220,6 +1251,26 @@ void *Z_TagMalloc(size_t size, int tag)
 		if (rover == start)
 		{
 			char *zoneName;
+
+#ifdef __EMSCRIPTEN__
+			/* CopyString/cvars live in the small zone. Overflow into
+			 * the 64MB main zone instead of taking the process down. */
+			if (tag == TAG_SMALL && mainzone)
+			{
+#ifdef ZONE_DEBUG
+				return Z_TagMallocDebug(origSize, TAG_GENERAL, label, file, line);
+#else
+				return Z_TagMalloc(origSize, TAG_GENERAL);
+#endif
+			}
+			if (com_errorEntered)
+			{
+				fputs("Z_Malloc exhausted during: ", stderr);
+				fputs(com_errorMessage, stderr);
+				fputs("\n", stderr);
+				return NULL;
+			}
+#endif
 
 			switch (tag)
 			{
@@ -1492,6 +1543,12 @@ char *CopyString(const char *in)
 	}
 	len = strlen(in) + 1;
 	out = S_Malloc(len);
+#ifdef __EMSCRIPTEN__
+	if (!out)
+	{
+		return ((char *)&emptystring) + sizeof(memblock_t);
+	}
+#endif
 	Q_strncpyz(out, in, len);
 	return out;
 }
@@ -1790,6 +1847,9 @@ void Com_InitSmallZoneMemory(void)
 		Com_Error(ERR_FATAL, "Small zone data failed to allocate %1.1f megs", (double)s_smallZoneTotal / (1024 * 1024));
 	}
 	Z_ClearZone(smallzone, s_smallZoneTotal);
+#ifdef __EMSCRIPTEN__
+	Com_DPrintf("ETJS small zone %d bytes\n", s_smallZoneTotal);
+#endif
 }
 
 /**
@@ -1825,6 +1885,9 @@ void Com_InitZoneMemory(void)
 		Com_Error(ERR_FATAL, "Zone data failed to allocate %i megs", s_zoneTotal / (1024 * 1024));
 	}
 	Z_ClearZone(mainzone, s_zoneTotal);
+#ifdef __EMSCRIPTEN__
+	Com_DPrintf("ETJS main zone %d bytes\n", s_zoneTotal);
+#endif
 }
 
 #ifdef DEDICATED
@@ -2807,9 +2870,14 @@ static void Com_Crash_f(void)
  */
 void Com_SetRecommended()
 {
+#ifdef __EMSCRIPTEN__
+	Cvar_Set("ui_glPreset", "0");
+	Cvar_Set("com_recommended", "0");
+#else
 	Cbuf_AddText("exec preset_high.cfg\n");
 	Cvar_Set("ui_glPreset", "0");
 	Cvar_Set("com_recommended", "0");
+#endif
 }
 
 /**
@@ -2931,7 +2999,11 @@ void Com_Init(char *commandLine)
 	int               qport;
 	qboolean          test;
 
+#ifdef __EMSCRIPTEN__
+	Com_Printf(S_COLOR_GREEN "Wolfenstein: Enemy Territory\n");
+#else
 	Com_Printf(S_COLOR_GREEN "%s\n", ET_VERSION);
+#endif
 
 	if (setjmp(abortframe))
 	{
@@ -3513,9 +3585,21 @@ void Com_Frame(void)
 	int            timeBeforeEvents;
 	int            timeBeforeClient;
 	int            timeAfter;
+#ifdef __EMSCRIPTEN__
+	static int     etjsInComFrame;
+
+	if (etjsInComFrame)
+	{
+		return;
+	}
+	etjsInComFrame = 1;
+#endif
 
 	if (setjmp(abortframe))
 	{
+#ifdef __EMSCRIPTEN__
+		etjsInComFrame = 0;
+#endif
 		return;         // an ERR_DROP was thrown
 	}
 
@@ -3557,6 +3641,13 @@ void Com_Frame(void)
 		}
 		else
 		{
+#ifdef __EMSCRIPTEN__
+			/* Browser focus/minimize flags are unreliable; rAF is the limiter. */
+			if (com_maxfps->integer < 0)
+			{
+				minUsec = 1000;
+			}
+#else
 			if (
 				com_minimized->integer
 				&& !Cvar_VariableString("cl_downloadName")[0]          // don't set different minMsec while downloading
@@ -3591,6 +3682,7 @@ void Com_Frame(void)
 			{
 				minUsec = 1000;
 			}
+#endif
 
 			// fallback to com_maxfps
 			if (minUsec == 0)
@@ -3616,6 +3708,12 @@ void Com_Frame(void)
 		minUsec = 1000;
 	}
 
+#ifdef __EMSCRIPTEN__
+	/* rAF is the frame limiter. The native busy-wait calls NET_Sleep
+	 * until minUsec elapses; emscripten clocks often do not advance
+	 * inside one turn, so this becomes a same-tick packet pump. */
+	NET_Sleep(0);
+#else
 	do
 	{
 		if (com_sv_running->integer)
@@ -3643,6 +3741,7 @@ void Com_Frame(void)
 		}
 	}
 	while (Com_TimeVal(minUsec));
+#endif
 
 #ifndef DEDICATED
 	IN_Frame();
@@ -3767,6 +3866,9 @@ void Com_Frame(void)
 	}
 
 	com_frameNumber++;
+#ifdef __EMSCRIPTEN__
+	etjsInComFrame = 0;
+#endif
 }
 
 void Com_CheckDefaultProfileDatExists(void)

@@ -37,6 +37,7 @@
 #define INCLUDE_UI_SHARED_H
 
 #include "../qcommon/q_shared.h"
+#include "../qcommon/q_unicode.h"
 #include "../renderercommon/tr_types.h"
 #include "../qcommon/keycodes.h"
 
@@ -810,9 +811,19 @@ void RegisterSharedFonts(void);
 #define IS_FUNC_SUPPORTED(x) (uiInfo.etLegacyClient >= (x))
 #endif
 
+#ifdef __EMSCRIPTEN__
+qboolean UI_RegisterFontDirect(const char *fontName, int pointSize, fontHelper_t *font, qboolean extended);
+#define RegisterFont(fontName, pointSize, font) UI_RegisterFontDirect(fontName, pointSize, font, IS_FUNC_SUPPORTED(UNICODE_SUPPORT_VERSION))
+#define Q_UTF8_GetGlyph(font, string) (((font) && (font)->fontData) ? Q_UTF8_GetGlyphExtended((font)->fontData, Q_UTF8_CodePoint(string)) : NULL)
+#else
 #define RegisterFont(fontName, pointSize, font) Q_UTF8_RegisterFont(fontName, pointSize, font, IS_FUNC_SUPPORTED(UNICODE_SUPPORT_VERSION), &trap_R_RegisterFont)
-#define Q_UTF8_GlyphScale(font) ((fontInfo_t *)font->fontData)->glyphScale
 #define Q_UTF8_GetGlyph(font, string) font->GetGlyph(font->fontData, Q_UTF8_CodePoint(string))
+#endif
+#ifdef __EMSCRIPTEN__
+#define Q_UTF8_GlyphScale(font) (((font) && (font)->fontData) ? ((fontInfo_t *)(font)->fontData)->glyphScale : 1.0f)
+#else
+#define Q_UTF8_GlyphScale(font) ((fontInfo_t *)font->fontData)->glyphScale
+#endif
 //#define Q_UTF8_GetGlyph(font, string) Q_UTF8_GetGlyphSafe(font, IS_FUNC_SUPPORTED(UNICODE_SUPPORT_VERSION), string)
 
 #endif // #ifndef INCLUDE_UI_SHARED_H

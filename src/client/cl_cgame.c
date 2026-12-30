@@ -52,6 +52,10 @@ static ext_trap_keys_t cg_extensionTraps[] =
 
 extern botlib_export_t *botlib_export;
 
+#ifdef __EMSCRIPTEN__
+void CG_DrawActive(void);
+#endif
+
 void Key_GetBindingBuf(int keynum, char *buf, int buflen);
 void Key_KeynumToStringBuf(int keynum, char *buf, int buflen);
 
@@ -239,6 +243,16 @@ static void CL_InterpolationCheckRange(void)
  */
 void CL_SetSnapshotLerp(void)
 {
+#ifdef __EMSCRIPTEN__
+	/* The WebAssembly build does not need a second full snapshot copy here,
+	 * but the client clock still consumes these fields in
+	 * CL_AdjustTimeDelta and CL_SetCGameTime. Leaving snapLerp at zero
+	 * freezes cl.serverTime after the first snapshot, which makes every
+	 * subsequent usercmd stale and also prevents smooth interpolation. */
+	cl.snapLerp.serverTime = cl.snap.serverTime;
+	cl.snapLerp.messageNum = cl.snap.messageNum;
+	return;
+#endif
 	int i = 0, snapshotNumber = cl.snap.messageNum;
 
 	CL_InterpolationCheckRange();
@@ -273,6 +287,12 @@ void CL_SetUserCmdValue(int userCmdValue, int flags, int mask, float sensitivity
 	cl.cgameUserCmdValue  = userCmdValue;
 	cl.cgameFlags         = (cl.cgameFlags & ~mask) | (flags & mask);
 	cl.cgameSensitivity   = sensitivityScale;
+#ifdef __EMSCRIPTEN__
+	if (cl.cgameSensitivity == 0.f)
+	{
+		cl.cgameSensitivity = 1.f;
+	}
+#endif
 	cl.cgameMpIdentClient = mpIdentClient;
 }
 
@@ -755,6 +775,13 @@ intptr_t CL_CgameSystemCalls(intptr_t *args)
 		CL_AddReliableCommand(VMA(1));
 		return 0;
 	case CG_UPDATESCREEN:
+#ifdef __EMSCRIPTEN__
+		/* Recursing into SCR_UpdateScreen during CA_ACTIVE overflows the wasm stack. */
+		if (cls.state >= CA_ACTIVE)
+		{
+			return 0;
+		}
+#endif
 		SCR_UpdateScreen();
 		return 0;
 	case CG_CM_LOADMAP:
@@ -788,8 +815,12 @@ intptr_t CL_CgameSystemCalls(intptr_t *args)
 		return re.MarkFragments(args[1], VMA(2), VMA(3), args[4], VMA(5), args[6], VMA(7));
 
 	case CG_R_PROJECTDECAL:
+#ifdef __EMSCRIPTEN__
+		return 0;
+#else
 		re.ProjectDecal(args[1], args[2], VMA(3), VMA(4), VMA(5), args[6], args[7]);
 		return 0;
+#endif
 	case CG_R_CLEARDECALS:
 		re.ClearDecals();
 		return 0;
@@ -1132,9 +1163,16 @@ intptr_t CL_CgameSystemCalls(intptr_t *args)
 	case CG_CVAR_SET_DESCRIPTION:
 		return Cvar_SetDescriptionByName(VMA(1), VMA(2));
 
+	case CG_CM_LOADMODEL:
+		return 0;
 	default:
+#ifdef __EMSCRIPTEN__
+		Com_Printf(S_COLOR_YELLOW "WARNING: unimplemented cgame system trap: %ld\n", (long int)args[0]);
+		return 0;
+#else
 		Com_Error(ERR_DROP, "Bad cgame system trap: %ld", (long int) args[0]);
 		break;
+#endif
 	}
 	return 0;
 }
@@ -1299,6 +1337,10 @@ void CL_InitCGame(void)
 
 	Com_Printf("CL_InitCGame: %5.2f seconds\n", (t2 - t1) / 1000.0);
 
+#ifdef __EMSCRIPTEN__
+	Com_DPrintf("ETJS skipping EndRegistration/TouchMemory\n");
+	Con_ClearNotify();
+#else
 	// have the renderer touch all its images, so they are present
 	// on the card even if the driver does deferred loading
 	re.EndRegistration();
@@ -1308,12 +1350,17 @@ void CL_InitCGame(void)
 	{
 		Com_TouchMemory();
 	}
+#endif
 
+#ifdef __EMSCRIPTEN__
+	Com_DPrintf("ETJS CL_InitCGame done, entering frames\n");
+#else
 	// clear anything that got printed
 	Con_ClearNotify();
 
 	// update the memory usage file
 	CL_UpdateLevelHunkUsage();
+#endif
 }
 
 /**
@@ -1350,7 +1397,30 @@ qboolean CL_GameCompleteCommand(void)
  */
 void CL_CGameRendering(void)
 {
+#ifdef __EMSCRIPTEN__
+	static int etjsInCGameFrame;
+	static int etjsCgLog;
+
+	if (cls.state < CA_ACTIVE)
+	{
+		return;
+	}
+	if (etjsInCGameFrame)
+	{
+		return;
+	}
+	etjsInCGameFrame = 1;
+	ETJS_DrawLiveOasis();
 	VM_Call(cgvm, CG_DRAW_ACTIVE_FRAME, cl.serverTime, 0, clc.demo.playing);
+	etjsInCGameFrame = 0;
+	if (etjsCgLog < 1)
+	{
+		Com_Printf("ETJS CGameRendering vm %d\n", etjsCgLog);
+		etjsCgLog++;
+	}
+#else
+	VM_Call(cgvm, CG_DRAW_ACTIVE_FRAME, cl.serverTime, 0, clc.demo.playing);
+#endif
 	VM_Debug(0);
 }
 

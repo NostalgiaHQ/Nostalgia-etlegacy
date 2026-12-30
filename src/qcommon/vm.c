@@ -56,6 +56,23 @@ const char *vmStrs[MAX_VM] =
 void VM_VmInfo_f(void);
 void VM_VmProfile_f(void);
 
+#ifdef __EMSCRIPTEN__
+extern intptr_t CG_vmMain(intptr_t command, intptr_t arg0, intptr_t arg1, intptr_t arg2, intptr_t arg3, intptr_t arg4, intptr_t arg5, intptr_t arg6, intptr_t arg7, intptr_t arg8, intptr_t arg9, intptr_t arg10, intptr_t arg11);
+extern intptr_t UI_vmMain(intptr_t command, intptr_t arg0, intptr_t arg1, intptr_t arg2, intptr_t arg3, intptr_t arg4, intptr_t arg5, intptr_t arg6, intptr_t arg7, intptr_t arg8, intptr_t arg9, intptr_t arg10, intptr_t arg11);
+
+static intptr_t ETJS_CallCG(int command, intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8, intptr_t a9, intptr_t a10, intptr_t a11, intptr_t a12, intptr_t a13, intptr_t a14, intptr_t a15)
+{
+	(void)a12; (void)a13; (void)a14; (void)a15;
+	return CG_vmMain((intptr_t)command, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
+}
+
+static intptr_t ETJS_CallUI(int command, intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8, intptr_t a9, intptr_t a10, intptr_t a11, intptr_t a12, intptr_t a13, intptr_t a14, intptr_t a15)
+{
+	(void)a12; (void)a13; (void)a14; (void)a15;
+	return UI_vmMain((intptr_t)command, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
+}
+#endif
+
 /**
  * @brief Converts a VM pointer to a C pointer and
  * checks to make sure that the range is acceptable
@@ -336,9 +353,12 @@ void VM_LoadSymbols(vm_t *vm)
  * @param[in] arg
  * @return
  */
+#ifdef __EMSCRIPTEN__
+__attribute__((visibility("default")))
+#endif
 intptr_t QDECL VM_DllSyscall(intptr_t arg, ...)
 {
-#if defined(__loongarch64) || defined(__x86_64__) || defined (_WIN64) || defined (__llvm__) || defined(__ANDROID__) || defined(__aarch64__) || ((defined __linux__) && (defined __powerpc__))
+#if defined(__EMSCRIPTEN__) || defined(__loongarch64) || defined(__x86_64__) || defined (_WIN64) || defined (__llvm__) || defined(__ANDROID__) || defined(__aarch64__) || ((defined __linux__) && (defined __powerpc__))
 	// rcg010206 - see commentary above
 	intptr_t args[VM_SYSCALL_ARGS] = { 0 };
 	int      i;
@@ -364,6 +384,123 @@ intptr_t QDECL VM_DllSyscall(intptr_t arg, ...)
 	return currentVM->systemCall(&arg);
 #endif
 }
+
+#ifdef __EMSCRIPTEN__
+static intptr_t VM_SCDispatch(intptr_t *args)
+{
+	if (!currentVM || !currentVM->systemCall)
+	{
+		Com_Error(ERR_DROP, "VM_SC: no current VM");
+	}
+	return currentVM->systemCall(args);
+}
+
+#define ETJS_SC_PACK() \
+	intptr_t args[VM_SYSCALL_ARGS]; \
+	Com_Memset(args, 0, sizeof(args))
+
+intptr_t VM_SC0(intptr_t a0)
+{
+	ETJS_SC_PACK();
+	args[0] = a0;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC1(intptr_t a0, intptr_t a1)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC2(intptr_t a0, intptr_t a1, intptr_t a2)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC3(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC4(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC5(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC6(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5; args[6] = a6;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC7(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC8(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7; args[8] = a8;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC9(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8, intptr_t a9)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7; args[8] = a8; args[9] = a9;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC10(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8, intptr_t a9, intptr_t a10)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7; args[8] = a8; args[9] = a9; args[10] = a10;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC11(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8, intptr_t a9, intptr_t a10, intptr_t a11)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7; args[8] = a8; args[9] = a9; args[10] = a10; args[11] = a11;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC12(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8, intptr_t a9, intptr_t a10, intptr_t a11, intptr_t a12)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7; args[8] = a8; args[9] = a9; args[10] = a10; args[11] = a11; args[12] = a12;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC13(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8, intptr_t a9, intptr_t a10, intptr_t a11, intptr_t a12, intptr_t a13)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7; args[8] = a8; args[9] = a9; args[10] = a10; args[11] = a11; args[12] = a12; args[13] = a13;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC14(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8, intptr_t a9, intptr_t a10, intptr_t a11, intptr_t a12, intptr_t a13, intptr_t a14)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7; args[8] = a8; args[9] = a9; args[10] = a10; args[11] = a11; args[12] = a12; args[13] = a13; args[14] = a14;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC15(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8, intptr_t a9, intptr_t a10, intptr_t a11, intptr_t a12, intptr_t a13, intptr_t a14, intptr_t a15)
+{
+	ETJS_SC_PACK();
+	args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3; args[4] = a4; args[5] = a5; args[6] = a6; args[7] = a7; args[8] = a8; args[9] = a9; args[10] = a10; args[11] = a11; args[12] = a12; args[13] = a13; args[14] = a14; args[15] = a15;
+	return VM_SCDispatch(args);
+}
+intptr_t VM_SC16(intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7, intptr_t a8, intptr_t a9, intptr_t a10, intptr_t a11, intptr_t a12, intptr_t a13, intptr_t a14, intptr_t a15)
+{
+	return VM_SC15(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
+}
+#undef ETJS_SC_PACK
+#endif
 
 /**
  * @brief Reload the data, but leave everything else in place
@@ -510,6 +647,32 @@ vm_t *VM_Create(const char *module, qboolean extract, intptr_t (*systemCalls)(in
 	Q_strncpyz(vm->name, module, sizeof(vm->name));
 	vm->systemCall = systemCalls;
 	vm->extract    = extract;
+
+#ifdef __EMSCRIPTEN__
+	{
+		extern intptr_t CG_vmMain(intptr_t command, intptr_t arg0, intptr_t arg1, intptr_t arg2, intptr_t arg3, intptr_t arg4, intptr_t arg5, intptr_t arg6, intptr_t arg7, intptr_t arg8, intptr_t arg9, intptr_t arg10, intptr_t arg11);
+		extern void CG_dllEntry(intptr_t (*syscallptr)(intptr_t, ...));
+		extern intptr_t UI_vmMain(intptr_t command, intptr_t arg0, intptr_t arg1, intptr_t arg2, intptr_t arg3, intptr_t arg4, intptr_t arg5, intptr_t arg6, intptr_t arg7, intptr_t arg8, intptr_t arg9, intptr_t arg10, intptr_t arg11);
+		extern void UI_dllEntry(intptr_t (*syscallptr)(intptr_t, ...));
+
+		if (!Q_stricmp(module, "cgame"))
+		{
+			CG_dllEntry(VM_DllSyscall);
+			vm->entryPoint = ETJS_CallCG;
+			vm->dllHandle  = (void *)(intptr_t)1;
+			Com_Printf("VM_Create: statically linked cgame\n");
+			return vm;
+		}
+		if (!Q_stricmp(module, "ui"))
+		{
+			UI_dllEntry(VM_DllSyscall);
+			vm->entryPoint = ETJS_CallUI;
+			vm->dllHandle  = (void *)(intptr_t)2;
+			Com_Printf("VM_Create: statically linked ui\n");
+			return vm;
+		}
+	}
+#endif
 
 	if (interpret == VMI_NATIVE)
 	{

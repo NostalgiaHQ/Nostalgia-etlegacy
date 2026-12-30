@@ -79,15 +79,51 @@ static qboolean Cvar_ValidateString(const char *s)
  * @param[in] var_name
  * @return
  */
+/**
+ * True if this slot is already on the cvar_vars list.
+ * A linked slot with a NULL name used to be treated as free; linking it
+ * again set var->next = cvar_vars while it was still the tail or head
+ * and turned the list into a cycle (etconfig.cfg grew until OOM).
+ */
+static qboolean Cvar_IsLinked(const cvar_t *var)
+{
+	if (!var)
+	{
+		return qfalse;
+	}
+	if (var == cvar_vars)
+	{
+		return qtrue;
+	}
+	if (var->prev)
+	{
+		return qtrue;
+	}
+	if (var->next && var->next->prev == var)
+	{
+		return qtrue;
+	}
+	return qfalse;
+}
+
 static cvar_t *Cvar_FindVar(const char *var_name)
 {
 	cvar_t *var;
 	long   hash;
 
+	if (!var_name)
+	{
+		return NULL;
+	}
+
 	hash = generateHashValue(var_name);
 
 	for (var = hashTable[hash] ; var ; var = var->hashNext)
 	{
+		if (!var->name)
+		{
+			continue;
+		}
 		if (!Q_stricmp(var_name, var->name))
 		{
 			return var;
@@ -193,6 +229,10 @@ void Cvar_VariableStringBuffer(const char *var_name, char *buffer, size_t bufsiz
 {
 	cvar_t *var;
 
+	if (!buffer || bufsize < 1)
+	{
+		return;
+	}
 	var = Cvar_FindVar(var_name);
 	if (!var)
 	{
@@ -214,6 +254,14 @@ void Cvar_LatchedVariableStringBuffer(const char *var_name, char *buffer, size_t
 {
 	cvar_t *var;
 
+	if (!buffer || bufsize < 1)
+	{
+#ifdef __EMSCRIPTEN__
+		Com_Printf("ETJS Cvar_LatchedVariableStringBuffer skip name=%s buf=%p size=%zu\n",
+		           var_name ? var_name : "(null)", (void *)buffer, bufsize);
+#endif
+		return;
+	}
 	var = Cvar_FindVar(var_name);
 	if (!var)
 	{
@@ -573,10 +621,11 @@ cvar_t *Cvar_Get(const char *varName, const char *value, cvarFlags_t flags)
 	// allocate a new cvar
 	//
 
-	// find a free cvar
+	// find a free cvar — name==NULL is not enough; the slot must
+	// also be off the list or we re-link a live node into a cycle.
 	for (index = 0; index < MAX_CVARS; index++)
 	{
-		if (!cvar_indexes[index].name)
+		if (!cvar_indexes[index].name && !Cvar_IsLinked(&cvar_indexes[index]))
 		{
 			break;
 		}
@@ -609,15 +658,28 @@ cvar_t *Cvar_Get(const char *varName, const char *value, cvarFlags_t flags)
 	var->validate          = qfalse;
 	var->description       = NULL;
 
-	// link the variable in
-	var->next = cvar_vars;
-	if (cvar_vars)
+	if (!var->name || (varName[0] && !var->name[0]))
 	{
-		cvar_vars->prev = var;
+		Com_Memset(var, 0, sizeof(*var));
+		return NULL;
 	}
 
-	var->prev = NULL;
-	cvar_vars = var;
+	// link the variable in (never prepend a node that is already listed)
+	if (Cvar_IsLinked(var))
+	{
+		Com_Printf("ETJS Cvar_Get refuse re-link '%s'\n", varName);
+	}
+	else
+	{
+		var->next = cvar_vars;
+		if (cvar_vars)
+		{
+			cvar_vars->prev = var;
+		}
+
+		var->prev = NULL;
+		cvar_vars = var;
+	}
 
 	var->flags = flags;
 	// note what types of cvars have been modified (userinfo, archive, serverinfo, systeminfo)
@@ -1231,8 +1293,56 @@ void Cvar_WriteVariables(fileHandle_t f, qboolean nodefaults)
 	char       buffer[1024];
 	const char *value;
 
+#ifdef __EMSCRIPTEN__
+	int     etjsWrote = 0;
+	byte    etjsSeen[MAX_CVARS];
+	cvar_t *etjsPrev = NULL;
+
+	Com_Memset(etjsSeen, 0, sizeof(etjsSeen));
+#endif
+
 	for (var = cvar_vars ; var ; var = var->next)
 	{
+#ifdef __EMSCRIPTEN__
+		{
+			int idx = (int)(var - cvar_indexes);
+
+			if (idx < 0 || idx >= MAX_CVARS)
+			{
+				Com_Printf("ETJS Cvar_WriteVariables corrupt node, cutting list\n");
+				if (etjsPrev)
+				{
+					etjsPrev->next = NULL;
+				}
+				else
+				{
+					cvar_vars = NULL;
+				}
+				break;
+			}
+			if (etjsSeen[idx])
+			{
+				Com_Printf("ETJS Cvar_WriteVariables broke cycle at '%s'\n",
+				           var->name ? var->name : "?");
+				if (etjsPrev)
+				{
+					etjsPrev->next = NULL;
+				}
+				break;
+			}
+			etjsSeen[idx] = 1;
+			if (++etjsWrote > MAX_CVARS)
+			{
+				Com_Printf("ETJS Cvar_WriteVariables stop after %d\n", etjsWrote);
+				if (etjsPrev)
+				{
+					etjsPrev->next = NULL;
+				}
+				break;
+			}
+			etjsPrev = var;
+		}
+#endif
 		if (!var->name)
 		{
 			continue;
@@ -1892,6 +2002,11 @@ void Cvar_Register(vmCvar_t *vmCvar, const char *varName, const char *defaultVal
 		cv = Cvar_Get(varName, defaultValue, flags | CVAR_VM_CREATED);
 	}
 
+	if (!cv)
+	{
+		return;
+	}
+
 	if (!vmCvar)
 	{
 		return;
@@ -1964,6 +2079,8 @@ void Cvar_Init(void)
 {
 	Com_Memset(cvar_indexes, '\0', sizeof(cvar_indexes));
 	Com_Memset(hashTable, '\0', sizeof(hashTable));
+	cvar_vars       = NULL;
+	cvar_numIndexes = 0;
 
 	cvar_cheats = Cvar_Get("sv_cheats", "1", CVAR_ROM | CVAR_SYSTEMINFO);
 

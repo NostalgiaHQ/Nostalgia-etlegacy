@@ -1507,7 +1507,9 @@ void CG_DrawMap(float x, float y, float w, float h, int mEntFilter, mapScissor_t
 	mapEntityData_t *mEnt;
 	int             icon_size;
 	int             exspawn;
-	team_t          RealTeam = CG_LimboPanel_GetRealTeam();
+	team_t          RealTeam;
+
+	RealTeam = CG_LimboPanel_GetRealTeam();
 
 	expanded = qfalse;
 

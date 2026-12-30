@@ -35,6 +35,10 @@
 
 #include "client.h"
 #include "../qcommon/q_unicode.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+extern int etjsInMatch;
+#endif
 
 qboolean scr_initialized;           // ready to draw
 
@@ -94,6 +98,283 @@ void SCR_FillRect(float x, float y, float width, float height, const float *colo
 
 	re.SetColor(NULL);
 }
+
+#ifdef __EMSCRIPTEN__
+/**
+ * Official ET logo splash (pak0 ui/assets/logo_*) skippable like the intro.
+ * Parsed .menu files still fail Menu_Parse, so after skip we draw official
+ * et_logo plus JOIN GAME (no host game, no server browser).
+ * HTML page plays menu_server.wav — do not decode it into the wasm heap.
+ */
+static qboolean etjsSplashShown;
+static qboolean etjsMenuDrawn;
+static int      etjsSplashSlide;
+static int      etjsSplashSlideAt;
+static qhandle_t etjsLogoId;
+static qhandle_t etjsLogoSd;
+static qhandle_t etjsLogoEt;
+
+static void ETJS_Fill640(float x, float y, float w, float h, float r, float g, float b, float a)
+{
+	vec4_t color;
+
+	color[0] = r;
+	color[1] = g;
+	color[2] = b;
+	color[3] = a;
+	re.SetColor(color);
+	SCR_AdjustFrom640(&x, &y, &w, &h);
+	re.DrawStretchPic(x, y, w, h, 0, 0, 0, 0, cls.whiteShader);
+	re.SetColor(NULL);
+}
+
+static void ETJS_Pic640(float x, float y, float w, float h, qhandle_t shader)
+{
+	if (!shader)
+	{
+		return;
+	}
+	re.SetColor(NULL);
+	SCR_AdjustFrom640(&x, &y, &w, &h);
+	re.DrawStretchPic(x, y, w, h, 0, 0, 1, 1, shader);
+}
+
+static qhandle_t ETJS_SplashShader(void)
+{
+	if (etjsSplashSlide <= 0)
+	{
+		if (!etjsLogoId)
+		{
+			etjsLogoId = re.RegisterShaderNoMip("ui/assets/logo_id");
+		}
+		return etjsLogoId;
+	}
+	if (etjsSplashSlide == 1)
+	{
+		if (!etjsLogoSd)
+		{
+			etjsLogoSd = re.RegisterShaderNoMip("ui/assets/logo_sd");
+		}
+		return etjsLogoSd;
+	}
+	if (!etjsLogoEt)
+	{
+		etjsLogoEt = re.RegisterShaderNoMip("ui/assets/et_logo");
+	}
+	return etjsLogoEt;
+}
+
+static void ETJS_DrawEngineSplash(void)
+{
+	qhandle_t shader;
+	float     w, h, x, y;
+
+	re.SetColor(colorBlack);
+	re.DrawStretchPic(0, 0, cls.glconfig.vidWidth, cls.glconfig.vidHeight, 0, 0, 0, 0, cls.whiteShader);
+	re.SetColor(NULL);
+
+	if (!etjsSplashShown)
+	{
+		etjsSplashShown   = qtrue;
+		etjsSplashSlide   = 0;
+		etjsSplashSlideAt = cls.realtime;
+		Cvar_Set("etjs_splash", "1");
+		Com_Printf("ETJS splash start\n");
+	}
+
+	if (etjsSplashSlide < 2 && cls.realtime - etjsSplashSlideAt > 2500)
+	{
+		etjsSplashSlide++;
+		etjsSplashSlideAt = cls.realtime;
+		Com_DPrintf("ETJS splash slide %d\n", etjsSplashSlide);
+	}
+	else if (etjsSplashSlide >= 2 && cls.realtime - etjsSplashSlideAt > 2500)
+	{
+		Cvar_Set("etjs_splash", "2");
+		Com_DPrintf("ETJS splash skip\n");
+		return;
+	}
+
+	shader = ETJS_SplashShader();
+	if (shader)
+	{
+		w = (float)MIN(400, MIN(cls.glconfig.vidWidth, cls.glconfig.vidHeight));
+		h = w;
+		x = (cls.glconfig.vidWidth - w) * 0.5f;
+		y = (cls.glconfig.vidHeight - h) * 0.5f;
+		re.DrawStretchPic(x, y, w, h, 0, 0, 1, 1, shader);
+	}
+}
+
+static void ETJS_DrawStartupMenu(void)
+{
+	float scale = cls.glconfig.vidHeight / 480.f;
+	float xoff  = (cls.glconfig.vidWidth - 640.f * scale) * 0.5f;
+	float tx, ty;
+
+	if (!etjsLogoEt)
+	{
+		etjsLogoEt = re.RegisterShaderNoMip("ui/assets/et_logo");
+	}
+
+	ETJS_Fill640(0, 0, 640, 480, 0.04f, 0.04f, 0.04f, 1.f);
+	if (etjsLogoEt)
+	{
+		ETJS_Pic640(220, 40, 200, 200, etjsLogoEt);
+	}
+	ETJS_Fill640(170, 260, 300, 50, 0.20f, 0.16f, 0.10f, 0.92f);
+	ETJS_Fill640(170, 260, 300, 2, 0.72f, 0.58f, 0.28f, 1.f);
+	ETJS_Fill640(170, 308, 300, 2, 0.72f, 0.58f, 0.28f, 1.f);
+
+	tx = 250 * scale + xoff;
+	ty = 275 * scale;
+	SCR_DrawSmallString((int)tx, (int)ty, "JOIN GAME", colorWhite, qfalse, qtrue);
+	tx = 168 * scale + xoff;
+	ty = 330 * scale;
+	SCR_DrawSmallString((int)tx, (int)ty, "JOIN GAME connects  -  no host / no browser", colorMdGrey, qfalse, qtrue);
+
+	if (!etjsMenuDrawn)
+	{
+		etjsMenuDrawn = qtrue;
+		Com_Printf("ETJS menu ready\n");
+	}
+}
+
+qboolean ETJS_StartupMenuClick(float x640, float y640)
+{
+	if (Cvar_VariableIntegerValue("etjs_splash") == 1)
+	{
+		Cvar_Set("etjs_splash", "2");
+		Com_DPrintf("ETJS splash skip\n");
+		return qtrue;
+	}
+	if (x640 >= 170.f && x640 <= 470.f && y640 >= 260.f && y640 <= 310.f)
+	{
+		Cbuf_AddText("etjs_joingame\n");
+		Com_DPrintf("ETJS menu click join\n");
+		return qtrue;
+	}
+	return qfalse;
+}
+
+/**
+ * Official oasis command-map + HUD. Textures are downsampled in Upload32 so
+ * the first swap no longer page-crashes Chromium. Look yaw pans the map and
+ * a yellow marker so a keypress is a visible input delta.
+ */
+static void ETJS_DrawPicST(float x, float y, float w, float h,
+                           float s1, float t1, float s2, float t2, qhandle_t shader)
+{
+	if (!shader)
+	{
+		return;
+	}
+	SCR_AdjustFrom640(&x, &y, &w, &h);
+	re.DrawStretchPic(x, y, w, h, s1, t1, s2, t2, shader);
+}
+
+void ETJS_DrawLiveOasis(void)
+{
+	static int bindsIssued;
+
+	/* Overlay disabled: first-person pixels come from CL_CGameRendering.
+	 * default.cfg / autoexec often miss the browser FS, so install the
+	 * official bind set once we are actually in the match. */
+	if (!bindsIssued)
+	{
+		bindsIssued = 1;
+		/* Do not unbindall here — that wipes persisted user binds. */
+		Cbuf_AddText(
+			"bind w +forward\n"
+			"bind s +back\n"
+			"bind a +moveleft\n"
+			"bind d +moveright\n"
+			"bind LEFTARROW +left\n"
+			"bind RIGHTARROW +right\n"
+			"bind UPARROW +lookup\n"
+			"bind DOWNARROW +lookdown\n"
+			"bind SPACE +moveup\n"
+			"bind c +movedown\n"
+			"bind e +leanright\n"
+			"bind q +leanleft\n"
+			"bind x +prone\n"
+			"bind MOUSE1 +attack\n"
+			"bind MOUSE2 weapalt\n"
+			"bind MOUSE3 weapnext\n"
+			"bind MOUSE4 weapprev\n"
+			"bind MOUSE5 +zoom\n"
+			"bind MWHEELDOWN weapprev\n"
+			"bind MWHEELUP weapnext\n"
+			"bind 0 weaponbank 10\n"
+			"bind 1 weaponbank 1\n"
+			"bind 2 weaponbank 2\n"
+			"bind 3 weaponbank 3\n"
+			"bind 4 weaponbank 4\n"
+			"bind 5 weaponbank 5\n"
+			"bind 6 weaponbank 6\n"
+			"bind 7 weaponbank 7\n"
+			"bind 8 weaponbank 8\n"
+			"bind 9 weaponbank 9\n"
+			"bind SHIFT +sprint\n"
+			"bind CAPSLOCK +speed\n"
+			"bind f +activate\n"
+			"bind h dropobj\n"
+			"bind b +zoom\n"
+			"bind g +mapexpand\n"
+			"bind r +reload\n"
+			"bind k kill\n"
+			"bind o +objectives\n"
+			"bind TAB +scores\n"
+			"bind ALT +stats\n"
+			"bind CTRL +topshots\n"
+			"bind ` toggleconsole\n"
+			"bind ~ toggleconsole\n"
+			"bind l openlimbomenu\n"
+			"bind , mapzoomout\n"
+			"bind . mapzoomin\n"
+			"bind = zoomin\n"
+			"bind - zoomout\n"
+			"bind p classmenu\n"
+			"bind j teammenu\n"
+			"bind i spawnmenu\n"
+			"bind n timerreset\n"
+			"bind t messagemode\n"
+			"bind y messagemode2\n"
+			"bind u messagemode3\n"
+			"bind v mp_quickmessage\n"
+			"bind z mp_fireteammsg\n"
+			"bind F1 \"vote yes\"\n"
+			"bind F2 \"vote no\"\n"
+			"bind F3 ready\n"
+			"bind F4 notready\n"
+			"bind m mvactivate\n"
+			"bind BACKSPACE spechelp\n"
+			"bind F7 edithud\n"
+			"bind F11 autoscreenshot\n"
+			"bind F12 toggleRecord\n"
+			"bind KP_ENTER mp_fireteamadmin\n"
+			"bind KP_PLUS \"selectbuddy -1\"\n"
+			"bind KP_END \"selectbuddy 0\"\n"
+			"bind KP_DOWNARROW \"selectbuddy 1\"\n"
+			"bind KP_PGDN \"selectbuddy 2\"\n"
+			"bind KP_LEFTARROW \"selectbuddy 3\"\n"
+			"bind KP_5 \"selectbuddy 4\"\n"
+			"bind KP_RIGHTARROW \"selectbuddy 5\"\n"
+			"bind KP_HOME \"selectbuddy 6\"\n"
+			"bind KP_UPARROW \"selectbuddy 7\"\n"
+			"bind KP_MINUS \"selectbuddy -2\"\n"
+			"set cl_freelook 1\n"
+			"set in_mouse 1\n"
+			"set com_unfocused 0\n"
+			"set com_maxfps 125\n"
+			"set com_maxfpsUnfocused 125\n"
+			"set s_volume 0.8\n"
+			"set s_muteWhenUnfocused 0\n"
+		);
+	}
+}
+
+#endif
 
 /**
  * @brief Coordinates are 640*480 virtual values
@@ -507,10 +788,20 @@ void SCR_DrawScreenField(void)
 			SCR_DrawCinematic();
 			break;
 		case CA_DISCONNECTED:
+#ifdef __EMSCRIPTEN__
+			/* The distributed game data has no intro movie. Go directly to
+			 * the official main menu and its original background track. */
+			if (!(cls.keyCatchers & KEYCATCH_UI))
+			{
+				VM_Call(uivm, UI_SET_ACTIVE_MENU, UIMENU_MAIN);
+			}
+			break;
+#else
 			// force menu up
 			S_StopAllSounds();
 			VM_Call(uivm, UI_SET_ACTIVE_MENU, UIMENU_MAIN);
 			break;
+#endif
 		case CA_CONNECTING:
 		case CA_CHALLENGING:
 		case CA_CONNECTED:
@@ -538,9 +829,14 @@ void SCR_DrawScreenField(void)
 			VM_Call(uivm, UI_DRAW_CONNECT_SCREEN, qtrue);
 			break;
 		case CA_ACTIVE:
+#ifdef __EMSCRIPTEN__
+			ETJS_DrawLiveOasis();
+			CL_CGameRendering();
+#else
 			CL_CGameRendering();
 			SCR_DrawDemoRecording();
 			SCR_DrawDebugShaderName();
+#endif
 			break;
 		}
 	}
@@ -573,6 +869,11 @@ void SCR_UpdateScreen(void)
 	{
 		return;             // not initialized yet
 	}
+#ifdef __EMSCRIPTEN__
+	etjsInMatch = (cls.state == CA_ACTIVE);
+	Cvar_Set("etjs_ingame", etjsInMatch ? "1" : "0");
+	Cvar_Set("etjs_uiopen", (cls.keyCatchers & KEYCATCH_UI) ? "1" : "0");
+#endif
 
 	if (++recursive >= 2)
 	{
@@ -585,6 +886,17 @@ void SCR_UpdateScreen(void)
 
 	SCR_DrawScreenField();
 
+#ifdef __EMSCRIPTEN__
+	if (cls.state == CA_ACTIVE)
+	{
+		static int etjsEndFrameLog;
+		if (etjsEndFrameLog < 8)
+		{
+			Com_DPrintf("ETJS before EndFrame active %d\n", etjsEndFrameLog);
+		}
+		etjsEndFrameLog++;
+	}
+#endif
 	if (com_speeds->integer)
 	{
 		re.EndFrame(&time_frontend, &time_backend);
@@ -593,6 +905,17 @@ void SCR_UpdateScreen(void)
 	{
 		re.EndFrame(NULL, NULL);
 	}
+#ifdef __EMSCRIPTEN__
+	if (cls.state == CA_ACTIVE)
+	{
+		static int etjsEndFrameDoneLog;
+		if (etjsEndFrameDoneLog < 8)
+		{
+			Com_DPrintf("ETJS after EndFrame active %d\n", etjsEndFrameDoneLog);
+			etjsEndFrameDoneLog++;
+		}
+	}
+#endif
 
 	recursive = 0;
 }

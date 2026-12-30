@@ -50,6 +50,40 @@ int wastedbits = 0;
 
 static int oldsize = 0;
 
+#ifdef __EMSCRIPTEN__
+/* Packed net_* fields are not 4-byte aligned. A raw int* load/store
+ * traps as "memory access out of bounds" on wasm32. */
+static int ETJS_LoadI32(const void *p)
+{
+	int v = 0;
+	Com_Memcpy(&v, p, 4);
+	return v;
+}
+static void ETJS_StoreI32(void *p, int v)
+{
+	Com_Memcpy(p, &v, 4);
+}
+static float ETJS_LoadF32(const void *p)
+{
+	float v = 0.f;
+	Com_Memcpy(&v, p, 4);
+	return v;
+}
+static void ETJS_StoreF32(void *p, float v)
+{
+	Com_Memcpy(p, &v, 4);
+}
+#define NETFLD_LOAD(p)      ETJS_LoadI32(p)
+#define NETFLD_STORE(p, v)  ETJS_StoreI32((p), (v))
+#define NETFLD_LOADF(p)     ETJS_LoadF32(p)
+#define NETFLD_STOREF(p, v) ETJS_StoreF32((p), (v))
+#else
+#define NETFLD_LOAD(p)      (*(const int *)(p))
+#define NETFLD_STORE(p, v)  (*(int *)(p) = (v))
+#define NETFLD_LOADF(p)     (*(const float *)(p))
+#define NETFLD_STOREF(p, v) (*(float *)(p) = (v))
+#endif
+
 /*
 ==============================================================================
             MESSAGE IO FUNCTIONS
@@ -229,18 +263,18 @@ void MSG_WriteBits(msg_t *msg, int value, int bits)
 			break;
 		case 16:
 		{
-			uint16_t *sp = (uint16_t *)&msg->data[msg->cursize];
+			uint16_t s = LittleShort(value);
 
-			*sp           = LittleShort(value);
+			Com_Memcpy(&msg->data[msg->cursize], &s, sizeof(s));
 			msg->cursize += 2;
 			msg->bit     += 16;
 		}
 		break;
 		case 32:
 		{
-			uint32_t *ip = (uint32_t *)&msg->data[msg->cursize];
+			uint32_t l = LittleLong(value);
 
-			*ip           = LittleLong(value);
+			Com_Memcpy(&msg->data[msg->cursize], &l, sizeof(l));
 			msg->cursize += 4;
 			msg->bit     += 32;
 		}
@@ -303,6 +337,7 @@ int MSG_ReadBits(msg_t *msg, int bits)
 
 	if (msg->readcount > msg->cursize)
 	{
+		msg->overflowed = qtrue;
 		return 0;
 	}
 
@@ -333,18 +368,18 @@ int MSG_ReadBits(msg_t *msg, int bits)
 			break;
 		case 16:
 		{
-			unsigned short *sp = (unsigned short *)&msg->data[msg->readcount];
-
-			value           = LittleShort(*sp);
+			unsigned short s;
+			Com_Memcpy(&s, &msg->data[msg->readcount], sizeof(s));
+			value           = LittleShort(s);
 			msg->readcount += 2;
 			msg->bit       += 16;
 		}
 		break;
 		case 32:
 		{
-			unsigned int *ip = (unsigned int *)&msg->data[msg->readcount];
-
-			value           = LittleLong(*ip);
+			unsigned int l;
+			Com_Memcpy(&l, &msg->data[msg->readcount], sizeof(l));
+			value           = LittleLong(l);
 			msg->readcount += 4;
 			msg->bit       += 32;
 		}
@@ -1285,7 +1320,7 @@ void MSG_WriteDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to, qb
 	{
 		fromF = ( int * )((byte *)from + field->offset);
 		toF   = ( int * )((byte *)to + field->offset);
-		if (*fromF != *toF)
+		if (NETFLD_LOAD(fromF) != NETFLD_LOAD(toF))
 		{
 			lc = i + 1;
 
@@ -1322,7 +1357,7 @@ void MSG_WriteDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to, qb
 		fromF = ( int * )((byte *)from + field->offset);
 		toF   = ( int * )((byte *)to + field->offset);
 
-		if (*fromF == *toF)
+		if (NETFLD_LOAD(fromF) == NETFLD_LOAD(toF))
 		{
 			MSG_WriteBits(msg, 0, 1);   // no change
 
@@ -1336,7 +1371,7 @@ void MSG_WriteDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to, qb
 		if (field->bits == 0)
 		{
 			// float
-			fullFloat = *(float *)toF;
+			fullFloat = NETFLD_LOADF(toF);
 			trunc     = (int)fullFloat;
 
 			if (fullFloat == 0.0f)
@@ -1361,7 +1396,7 @@ void MSG_WriteDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to, qb
 				{
 					// send as full floating point value
 					MSG_WriteBits(msg, 1, 1);
-					MSG_WriteBits(msg, *toF, 32);
+					MSG_WriteBits(msg, NETFLD_LOAD(toF), 32);
 					//if (print) {
 					//  Com_Printf( "%s:%f ", field->name, *(float *)toF );
 					//}
@@ -1370,7 +1405,7 @@ void MSG_WriteDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to, qb
 		}
 		else
 		{
-			if (*toF == 0)
+			if (NETFLD_LOAD(toF) == 0)
 			{
 				MSG_WriteBits(msg, 0, 1);
 			}
@@ -1378,7 +1413,7 @@ void MSG_WriteDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to, qb
 			{
 				MSG_WriteBits(msg, 1, 1);
 				// integer
-				MSG_WriteBits(msg, *toF, field->bits);
+				MSG_WriteBits(msg, NETFLD_LOAD(toF), field->bits);
 				//if ( print ) {
 				//  Com_Printf( "%s:%i ", field->name, *toF );
 				//}
@@ -1466,7 +1501,15 @@ void MSG_ReadDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to,
 
 	if (lc > numFields || lc < 0)
 	{
+#ifdef __EMSCRIPTEN__
+		Com_Printf("ETJS invalid entityState field count %d (max %d)\n", lc, numFields);
+		msg->overflowed = qtrue;
+		*to             = *from;
+		to->number      = number;
+		return;
+#else
 		Com_Error(ERR_DROP, "invalid entityState field count");
+#endif
 	}
 
 	to->number = number;
@@ -1491,7 +1534,7 @@ void MSG_ReadDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to,
 		if (!MSG_ReadBits(msg, 1))
 		{
 			// no change
-			*toF = *fromF;
+			NETFLD_STORE(toF, NETFLD_LOAD(fromF));
 		}
 		else
 		{
@@ -1500,7 +1543,7 @@ void MSG_ReadDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to,
 				// float
 				if (MSG_ReadBits(msg, 1) == 0)
 				{
-					*(float *)toF = 0.0f;
+					NETFLD_STOREF(toF, 0.0f);
 				}
 				else
 				{
@@ -1509,8 +1552,8 @@ void MSG_ReadDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to,
 						// integral float
 						trunc = MSG_ReadBits(msg, FLOAT_INT_BITS);
 						// bias to allow equal parts positive and negative
-						trunc        -= FLOAT_INT_BIAS;
-						*(float *)toF = trunc;
+						trunc -= FLOAT_INT_BIAS;
+						NETFLD_STOREF(toF, (float)trunc);
 						if (print)
 						{
 							Com_Printf("%s:%i ", field->name, trunc);
@@ -1519,10 +1562,10 @@ void MSG_ReadDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to,
 					else
 					{
 						// full floating point value
-						*toF = MSG_ReadBits(msg, 32);
+						NETFLD_STORE(toF, MSG_ReadBits(msg, 32));
 						if (print)
 						{
-							Com_Printf("%s:%f ", field->name, *(float *)toF);
+							Com_Printf("%s:%f ", field->name, NETFLD_LOADF(toF));
 						}
 					}
 				}
@@ -1531,15 +1574,15 @@ void MSG_ReadDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to,
 			{
 				if (MSG_ReadBits(msg, 1) == 0)
 				{
-					*toF = 0;
+					NETFLD_STORE(toF, 0);
 				}
 				else
 				{
 					// integer
-					*toF = MSG_ReadBits(msg, field->bits);
+					NETFLD_STORE(toF, MSG_ReadBits(msg, field->bits));
 					if (print)
 					{
-						Com_Printf("%s:%i ", field->name, *toF);
+						Com_Printf("%s:%i ", field->name, NETFLD_LOAD(toF));
 					}
 				}
 			}
@@ -1551,7 +1594,7 @@ void MSG_ReadDeltaEntity(msg_t *msg, entityState_t *from, entityState_t *to,
 		fromF = ( int * )((byte *)from + field->offset);
 		toF   = ( int * )((byte *)to + field->offset);
 		// no change
-		*toF = *fromF;
+		NETFLD_STORE(toF, NETFLD_LOAD(fromF));
 	}
 
 	if (print)
@@ -1694,7 +1737,7 @@ void MSG_ETTV_WriteDeltaEntityShared(msg_t *msg, entityShared_t *from, entitySha
 		fromF = (int *)((byte *)from + field->offset);
 		toF   = (int *)((byte *)to + field->offset);
 
-		if (*fromF != *toF)
+		if (NETFLD_LOAD(fromF) != NETFLD_LOAD(toF))
 		{
 			lc = i + 1;
 		}
@@ -1727,7 +1770,7 @@ void MSG_ETTV_WriteDeltaEntityShared(msg_t *msg, entityShared_t *from, entitySha
 		fromF = (int *)((byte *)from + field->offset);
 		toF   = (int *)((byte *)to + field->offset);
 
-		if (*fromF == *toF)
+		if (NETFLD_LOAD(fromF) == NETFLD_LOAD(toF))
 		{
 			MSG_WriteBits(msg, 0, 1);   // no change
 			continue;
@@ -1738,7 +1781,7 @@ void MSG_ETTV_WriteDeltaEntityShared(msg_t *msg, entityShared_t *from, entitySha
 		if (field->bits == 0)
 		{
 			// float
-			fullFloat = *(float *)toF;
+			fullFloat = NETFLD_LOADF(toF);
 			trunc     = (int)fullFloat;
 
 			if (fullFloat == 0.0f)
@@ -1760,13 +1803,13 @@ void MSG_ETTV_WriteDeltaEntityShared(msg_t *msg, entityShared_t *from, entitySha
 				{
 					// send as full floating point value
 					MSG_WriteBits(msg, 1, 1);
-					MSG_WriteBits(msg, *toF, 32);
+					MSG_WriteBits(msg, NETFLD_LOAD(toF), 32);
 				}
 			}
 		}
 		else
 		{
-			if (*toF == 0)
+			if (NETFLD_LOAD(toF) == 0)
 			{
 				MSG_WriteBits(msg, 0, 1);
 			}
@@ -1774,7 +1817,7 @@ void MSG_ETTV_WriteDeltaEntityShared(msg_t *msg, entityShared_t *from, entitySha
 			{
 				MSG_WriteBits(msg, 1, 1);
 				// integer
-				MSG_WriteBits(msg, *toF, field->bits);
+				MSG_WriteBits(msg, NETFLD_LOAD(toF), field->bits);
 			}
 		}
 	}
@@ -1832,7 +1875,7 @@ void MSG_ETTV_ReadDeltaEntityShared(msg_t *msg, entityShared_t *from, entityShar
 		if (!MSG_ReadBits(msg, 1))
 		{
 			// no change
-			*toF = *fromF;
+			NETFLD_STORE(toF, NETFLD_LOAD(fromF));
 		}
 		else
 		{
@@ -1841,7 +1884,7 @@ void MSG_ETTV_ReadDeltaEntityShared(msg_t *msg, entityShared_t *from, entityShar
 				// float
 				if (MSG_ReadBits(msg, 1) == 0)
 				{
-					*(float *)toF = 0.0f;
+					NETFLD_STOREF(toF, 0.0f);
 				}
 				else
 				{
@@ -1851,12 +1894,12 @@ void MSG_ETTV_ReadDeltaEntityShared(msg_t *msg, entityShared_t *from, entityShar
 						trunc = MSG_ReadBits(msg, FLOAT_INT_BITS);
 						// bias to allow equal parts positive and negative
 						trunc        -= FLOAT_INT_BIAS;
-						*(float *)toF = trunc;
+						NETFLD_STOREF(toF, (float)trunc);
 					}
 					else
 					{
 						// full floating point value
-						*toF = MSG_ReadBits(msg, 32);
+						NETFLD_STORE(toF, MSG_ReadBits(msg, 32));
 					}
 				}
 			}
@@ -1864,12 +1907,12 @@ void MSG_ETTV_ReadDeltaEntityShared(msg_t *msg, entityShared_t *from, entityShar
 			{
 				if (MSG_ReadBits(msg, 1) == 0)
 				{
-					*toF = 0;
+					NETFLD_STORE(toF, 0);
 				}
 				else
 				{
 					// integer
-					*toF = MSG_ReadBits(msg, field->bits);
+					NETFLD_STORE(toF, MSG_ReadBits(msg, field->bits));
 				}
 			}
 			//			pcount[i]++;
@@ -1880,7 +1923,7 @@ void MSG_ETTV_ReadDeltaEntityShared(msg_t *msg, entityShared_t *from, entityShar
 		fromF = (int *)((byte *)from + field->offset);
 		toF   = (int *)((byte *)to + field->offset);
 		// no change
-		*toF = *fromF;
+		NETFLD_STORE(toF, NETFLD_LOAD(fromF));
 	}
 }
 
@@ -1915,7 +1958,7 @@ void MSG_WriteDeltaSharedEntity(msg_t *msg, void *from, void *to, qboolean force
 		fromF = (int *)((byte *)from + field->offset);
 		toF   = (int *)((byte *)to + field->offset);
 
-		if (*fromF != *toF)
+		if (NETFLD_LOAD(fromF) != NETFLD_LOAD(toF))
 		{
 			lc = i + 1;
 		}
@@ -1946,7 +1989,7 @@ void MSG_WriteDeltaSharedEntity(msg_t *msg, void *from, void *to, qboolean force
 		fromF = (int *)((byte *)from + field->offset);
 		toF   = (int *)((byte *)to + field->offset);
 
-		if (*fromF == *toF)
+		if (NETFLD_LOAD(fromF) == NETFLD_LOAD(toF))
 		{
 			MSG_WriteBits(msg, 0, 1);   // no change
 			continue;
@@ -1957,7 +2000,7 @@ void MSG_WriteDeltaSharedEntity(msg_t *msg, void *from, void *to, qboolean force
 		if (field->bits == 0)
 		{
 			// float
-			fullFloat = *(float *)toF;
+			fullFloat = NETFLD_LOADF(toF);
 			trunc     = (int)fullFloat;
 
 			if (fullFloat == 0.0f)
@@ -1979,13 +2022,13 @@ void MSG_WriteDeltaSharedEntity(msg_t *msg, void *from, void *to, qboolean force
 				{
 					// send as full floating point value
 					MSG_WriteBits(msg, 1, 1);
-					MSG_WriteBits(msg, *toF, 32);
+					MSG_WriteBits(msg, NETFLD_LOAD(toF), 32);
 				}
 			}
 		}
 		else
 		{
-			if (*toF == 0)
+			if (NETFLD_LOAD(toF) == 0)
 			{
 				MSG_WriteBits(msg, 0, 1);
 			}
@@ -1993,7 +2036,7 @@ void MSG_WriteDeltaSharedEntity(msg_t *msg, void *from, void *to, qboolean force
 			{
 				MSG_WriteBits(msg, 1, 1);
 				// integer
-				MSG_WriteBits(msg, *toF, field->bits);
+				MSG_WriteBits(msg, NETFLD_LOAD(toF), field->bits);
 			}
 		}
 	}
@@ -2037,7 +2080,7 @@ void MSG_ReadDeltaSharedEntity(msg_t *msg, void *from, void *to, int number)
 		if (!MSG_ReadBits(msg, 1))
 		{
 			// no change
-			*toF = *fromF;
+			NETFLD_STORE(toF, NETFLD_LOAD(fromF));
 		}
 		else
 		{
@@ -2046,7 +2089,7 @@ void MSG_ReadDeltaSharedEntity(msg_t *msg, void *from, void *to, int number)
 				// float
 				if (MSG_ReadBits(msg, 1) == 0)
 				{
-					*(float *)toF = 0.0f;
+					NETFLD_STOREF(toF, 0.0f);
 				}
 				else
 				{
@@ -2056,12 +2099,12 @@ void MSG_ReadDeltaSharedEntity(msg_t *msg, void *from, void *to, int number)
 						trunc = MSG_ReadBits(msg, FLOAT_INT_BITS);
 						// bias to allow equal parts positive and negative
 						trunc        -= FLOAT_INT_BIAS;
-						*(float *)toF = trunc;
+						NETFLD_STOREF(toF, (float)trunc);
 					}
 					else
 					{
 						// full floating point value
-						*toF = MSG_ReadBits(msg, 32);
+						NETFLD_STORE(toF, MSG_ReadBits(msg, 32));
 					}
 				}
 			}
@@ -2069,12 +2112,12 @@ void MSG_ReadDeltaSharedEntity(msg_t *msg, void *from, void *to, int number)
 			{
 				if (MSG_ReadBits(msg, 1) == 0)
 				{
-					*toF = 0;
+					NETFLD_STORE(toF, 0);
 				}
 				else
 				{
 					// integer
-					*toF = MSG_ReadBits(msg, field->bits);
+					NETFLD_STORE(toF, MSG_ReadBits(msg, field->bits));
 				}
 			}
 //			pcount[i]++;
@@ -2085,7 +2128,7 @@ void MSG_ReadDeltaSharedEntity(msg_t *msg, void *from, void *to, int number)
 		fromF = (int *)((byte *)from + field->offset);
 		toF   = (int *)((byte *)to + field->offset);
 		// no change
-		*toF = *fromF;
+		NETFLD_STORE(toF, NETFLD_LOAD(fromF));
 	}
 }
 
@@ -2284,7 +2327,7 @@ void MSG_WriteDeltaPlayerstate(msg_t *msg, struct playerState_s *from, struct pl
 	{
 		fromF = ( int * )((byte *)from + field->offset);
 		toF   = ( int * )((byte *)to + field->offset);
-		if (*fromF != *toF)
+		if (NETFLD_LOAD(fromF) != NETFLD_LOAD(toF))
 		{
 			lc = i + 1;
 
@@ -2301,7 +2344,7 @@ void MSG_WriteDeltaPlayerstate(msg_t *msg, struct playerState_s *from, struct pl
 		fromF = ( int * )((byte *)from + field->offset);
 		toF   = ( int * )((byte *)to + field->offset);
 
-		if (*fromF == *toF)
+		if (NETFLD_LOAD(fromF) == NETFLD_LOAD(toF))
 		{
 			wastedbits++;
 
@@ -2315,7 +2358,7 @@ void MSG_WriteDeltaPlayerstate(msg_t *msg, struct playerState_s *from, struct pl
 		if (field->bits == 0)
 		{
 			// float
-			fullFloat = *(float *)toF;
+			fullFloat = NETFLD_LOADF(toF);
 			trunc     = (int)fullFloat;
 
 			if (trunc == fullFloat && trunc + FLOAT_INT_BIAS >= 0 &&
@@ -2332,7 +2375,7 @@ void MSG_WriteDeltaPlayerstate(msg_t *msg, struct playerState_s *from, struct pl
 			{
 				// send as full floating point value
 				MSG_WriteBits(msg, 1, 1);
-				MSG_WriteBits(msg, *toF, 32);
+				MSG_WriteBits(msg, NETFLD_LOAD(toF), 32);
 				//if ( print ) {
 				//  Com_Printf( "%s:%f ", field->name, *(float *)toF );
 				//}
@@ -2341,7 +2384,7 @@ void MSG_WriteDeltaPlayerstate(msg_t *msg, struct playerState_s *from, struct pl
 		else
 		{
 			// integer
-			MSG_WriteBits(msg, *toF, field->bits);
+			MSG_WriteBits(msg, NETFLD_LOAD(toF), field->bits);
 			//if ( print ) {
 			//  Com_Printf( "%s:%i ", field->name, *toF );
 			//}
@@ -2609,7 +2652,13 @@ void MSG_ReadDeltaPlayerstate(msg_t *msg, playerState_t *from, playerState_t *to
 
 	if (lc > numFields || lc < 0)
 	{
+#ifdef __EMSCRIPTEN__
+		Com_Printf("ETJS invalid playerState field count %d (max %d)\n", lc, numFields);
+		msg->overflowed = qtrue;
+		return;
+#else
 		Com_Error(ERR_DROP, "invalid playerState field count");
+#endif
 	}
 
 	for (i = 0, field = playerStateFields ; i < lc ; i++, field++)
@@ -2620,7 +2669,7 @@ void MSG_ReadDeltaPlayerstate(msg_t *msg, playerState_t *from, playerState_t *to
 		if (!MSG_ReadBits(msg, 1))
 		{
 			// no change
-			*toF = *fromF;
+			NETFLD_STORE(toF, NETFLD_LOAD(fromF));
 		}
 		else
 		{
@@ -2633,7 +2682,7 @@ void MSG_ReadDeltaPlayerstate(msg_t *msg, playerState_t *from, playerState_t *to
 					trunc = MSG_ReadBits(msg, FLOAT_INT_BITS);
 					// bias to allow equal parts positive and negative
 					trunc        -= FLOAT_INT_BIAS;
-					*(float *)toF = trunc;
+					NETFLD_STOREF(toF, (float)trunc);
 					if (print)
 					{
 						Com_Printf("%s:%i ", field->name, trunc);
@@ -2642,20 +2691,20 @@ void MSG_ReadDeltaPlayerstate(msg_t *msg, playerState_t *from, playerState_t *to
 				else
 				{
 					// full floating point value
-					*toF = MSG_ReadBits(msg, 32);
+					NETFLD_STORE(toF, MSG_ReadBits(msg, 32));
 					if (print)
 					{
-						Com_Printf("%s:%f ", field->name, *(float *)toF);
+						Com_Printf("%s:%f ", field->name, NETFLD_LOADF(toF));
 					}
 				}
 			}
 			else
 			{
 				// integer
-				*toF = MSG_ReadBits(msg, field->bits);
+				NETFLD_STORE(toF, MSG_ReadBits(msg, field->bits));
 				if (print)
 				{
-					Com_Printf("%s:%i ", field->name, *toF);
+					Com_Printf("%s:%i ", field->name, NETFLD_LOAD(toF));
 				}
 			}
 		}
@@ -2665,7 +2714,7 @@ void MSG_ReadDeltaPlayerstate(msg_t *msg, playerState_t *from, playerState_t *to
 		fromF = ( int * )((byte *)from + field->offset);
 		toF   = ( int * )((byte *)to + field->offset);
 		// no change
-		*toF = *fromF;
+		NETFLD_STORE(toF, NETFLD_LOAD(fromF));
 	}
 
 	// read the arrays

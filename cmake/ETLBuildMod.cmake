@@ -24,7 +24,19 @@ endfunction()
 # cgame
 #
 if(BUILD_CLIENT_MOD)
+	if(EMSCRIPTEN)
+		set(_ETJS_CGAME_SRC ${CGAME_SRC})
+		list(FILTER _ETJS_CGAME_SRC EXCLUDE REGEX ".*/q_math\\.c$|.*/q_shared\\.c$|.*/version\\.c$|.*/q_unicode\\.c$")
+		add_library(cgame STATIC ${_ETJS_CGAME_SRC})
+		target_compile_definitions(cgame PRIVATE vmMain=CG_vmMain dllEntry=CG_dllEntry CGAME_HARD_LINKED=1)
+		# Static cgame and UI both compile the shared menu implementation.  Keep
+		# their complete symbol sets isolated before applying the syscall shims;
+		# otherwise wasm-ld's duplicate-symbol selection mixes their menu pools.
+		target_compile_options(cgame PRIVATE
+			"SHELL:-include ${CMAKE_SOURCE_DIR}/src/sys/etjs_cg_renames.h -include ${CMAKE_SOURCE_DIR}/src/sys/etjs_cg_traps.h")
+	else()
 	add_library(cgame MODULE ${CGAME_SRC})
+	endif()
 	target_link_libraries(cgame cgame_libraries mod_libraries)
 	etl_enforce_linux_mod_no_undefined(cgame)
 
@@ -45,7 +57,16 @@ endif()
 # ui
 #
 if(BUILD_CLIENT_MOD)
+	if(EMSCRIPTEN)
+		set(_ETJS_UI_SRC ${UI_SRC})
+		list(FILTER _ETJS_UI_SRC EXCLUDE REGEX ".*/q_math\\.c$|.*/q_shared\\.c$|.*/version\\.c$|.*/q_unicode\\.c$|.*/bg_classes\\.c$|.*/bg_misc\\.c$")
+		add_library(ui STATIC ${_ETJS_UI_SRC})
+		target_compile_definitions(ui PRIVATE vmMain=UI_vmMain dllEntry=UI_dllEntry)
+		target_compile_options(ui PRIVATE
+			"SHELL:-include ${CMAKE_SOURCE_DIR}/src/sys/etjs_ui_renames.h -include ${CMAKE_SOURCE_DIR}/src/sys/etjs_ui_traps.h")
+	else()
 	add_library(ui MODULE ${UI_SRC})
+	endif()
 	target_link_libraries(ui ui_libraries mod_libraries)
 	etl_enforce_linux_mod_no_undefined(ui)
 
@@ -112,6 +133,9 @@ if(BUILD_SERVER_MOD)
 		RUNTIME_OUTPUT_DIRECTORY_RELEASE "${MODNAME}"
 	)
 	target_compile_definitions(qagame PRIVATE GAMEDLL=1 MODLIB=1)
+	if(ETJS_SERVER)
+		target_compile_definitions(qagame PRIVATE ETJS_SERVER=1)
+	endif()
 endif()
 
 #

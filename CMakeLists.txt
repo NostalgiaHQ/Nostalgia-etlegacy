@@ -113,6 +113,10 @@ cmake_dependent_option(INSTALL_WOLFADMIN	"Install WolfAdmin enhancement suite"		
 
 option(CLIENT_GLVND				"Link against GLVND OpenGL libraries"					OFF)
 
+if(EMSCRIPTEN)
+	include(cmake/ETLEmscripten.cmake)
+endif()
+
 set(ET_FS_BASEPATH "" CACHE STRING "Copy required genuine ET files from ET_FS_BASEPATH")
 cmake_dependent_option(ET_KEY	"Copy existing etkey file from ET_FS_BASEPATH)"			ON "ET_FS_BASEPATH" OFF)
 
@@ -170,8 +174,24 @@ include(cmake/ETLCommon.cmake)
 # Dummy targets for library binding
 include(cmake/ETLTargets.cmake)
 
+if(EMSCRIPTEN)
+	target_link_libraries(engine_libraries INTERFACE etjs_minizip)
+	target_compile_definitions(engine_libraries INTERFACE BUNDLED_MINIZIP=1)
+	# Use Emscripten's GLEW emulation (sysroot GL/glew.h + -lGLEW)
+endif()
+
 # Platform specific compiler settings
 include(cmake/ETLPlatform.cmake)
+
+if(EMSCRIPTEN)
+	# wasm32-unknown-emscripten contains the substring "x86"; keep it off the desktop path.
+	set(ETL_X86 0)
+	set(ARCH "wasm")
+	set(BIN_SUFFIX "")
+	# Bring-up: missing prototypes are warnings, not hard stops.
+	string(REPLACE "-Werror=implicit-function-declaration" "" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
+	set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-error=implicit-function-declaration")
+endif()
 
 # Source globs
 include(cmake/ETLSources.cmake)
@@ -211,6 +231,10 @@ endif(BUILD_SERVER)
 if(BUILD_MOD)
 	include(cmake/ETLBuildMod.cmake)
 endif(BUILD_MOD)
+
+if(EMSCRIPTEN AND BUILD_CLIENT AND BUILD_CLIENT_MOD)
+	target_link_libraries(etl cgame ui etjs_glew)
+endif()
 
 #-----------------------------------------------------------------
 # Post build

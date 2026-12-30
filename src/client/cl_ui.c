@@ -54,6 +54,17 @@ static ext_trap_keys_t ui_extensionTraps[] =
 
 vm_t *uivm;
 
+#ifdef __EMSCRIPTEN__
+void CL_UI_RegisterFont(const char *fontName, int pointSize, void *font, qboolean extended)
+{
+	if (!re.RegisterFont || !fontName || !font)
+	{
+		return;
+	}
+	re.RegisterFont(fontName, pointSize, font, extended);
+}
+#endif
+
 /**
  * @brief GetClientState
  * @param[out] state
@@ -96,6 +107,12 @@ void LAN_LoadCachedServers(void)
 	Com_Memset(&cls.globalServers, 0, sizeof(cls.globalServers));
 	Com_Memset(&cls.favoriteServers, 0, sizeof(cls.favoriteServers));
 	Com_Memset(&cls.numGlobalServerAddresses, 0, sizeof(cls.numGlobalServerAddresses));
+
+#ifdef __EMSCRIPTEN__
+	/* ETJS has one JOIN GAME target and intentionally no server browser.
+	 * Avoid probing a nonexistent favcache.json every time menus reload. */
+	return;
+#endif
 
 #ifdef FEATURE_DBMS
 	if (cl_profile->string[0] && db_mode->integer > 0)
@@ -164,6 +181,10 @@ void LAN_SaveServersToFile(void)
 	int   i;
 	cJSON *root = NULL, *serverObj;
 	char  filename[MAX_QPATH];
+
+#ifdef __EMSCRIPTEN__
+	return;
+#endif
 
 	CL_FavCacheFile(filename, sizeof(filename));
 
@@ -1055,6 +1076,17 @@ static int GetConfigString(int index, char *buf, size_t size)
  */
 intptr_t CL_UISystemCalls(intptr_t *args)
 {
+#ifdef __EMSCRIPTEN__
+	{
+		static int etjsUiTrapLog;
+
+		if (etjsUiTrapLog < 4)
+		{
+			Com_DPrintf("ETJS UI trap[%d]=%ld\n", etjsUiTrapLog, (long int)args[0]);
+			etjsUiTrapLog++;
+		}
+	}
+#endif
 	switch (args[0])
 	{
 	case UI_ERROR:
@@ -1125,6 +1157,8 @@ intptr_t CL_UISystemCalls(intptr_t *args)
 		return 0;
 	case UI_FS_DELETEFILE:
 		return FS_Delete(VMA(1));
+	case UI_FS_COPYFILE:
+		return 0;
 	case UI_FS_GETFILELIST:
 		return FS_GetFileList(VMA(1), VMA(2), VMA(3), args[4]);
 	case UI_R_REGISTERMODEL:
@@ -1175,6 +1209,8 @@ intptr_t CL_UISystemCalls(intptr_t *args)
 		return 0;
 	case UI_CM_LERPTAG:
 		return re.LerpTag(VMA(1), VMA(2), VMA(3), args[4]);
+	case UI_CM_LOADMODEL:
+		return re.RegisterModel(VMA(1));
 	case UI_S_REGISTERSOUND:
 		return S_RegisterSound(VMA(1), (qboolean)args[2]);
 	case UI_S_STARTLOCALSOUND:
@@ -1224,6 +1260,16 @@ intptr_t CL_UISystemCalls(intptr_t *args)
 		return 0;
 	case UI_GETCONFIGSTRING:
 		return GetConfigString(args[1], VMA(2), args[3]);
+	case UI_LAN_GETLOCALSERVERCOUNT:
+		return LAN_GetServerCount(AS_LOCAL);
+	case UI_LAN_GETLOCALSERVERADDRESSSTRING:
+		LAN_GetServerAddressString(AS_LOCAL, args[1], VMA(2), args[3]);
+		return 0;
+	case UI_LAN_GETGLOBALSERVERCOUNT:
+		return LAN_GetServerCount(AS_GLOBAL);
+	case UI_LAN_GETGLOBALSERVERADDRESSSTRING:
+		LAN_GetServerAddressString(AS_GLOBAL, args[1], VMA(2), args[3]);
+		return 0;
 	case UI_LAN_LOADCACHEDSERVERS:
 		LAN_LoadCachedServers();
 		return 0;
@@ -1274,7 +1320,22 @@ intptr_t CL_UISystemCalls(intptr_t *args)
 		return LAN_CompareServers(args[1], args[2], args[3], args[4], args[5]);
 	case UI_MEMORY_REMAINING:
 		return Hunk_MemoryRemaining();
+	case UI_GET_CDKEY:
+		if (VMA(1) && args[2] > 0)
+		{
+			((char *)VMA(1))[0] = '\0';
+		}
+		return 0;
+	case UI_SET_CDKEY:
+		return 0;
+	case UI_VERIFY_CDKEY:
+		return qtrue;
 	case UI_R_REGISTERFONT:
+		if (!re.RegisterFont)
+		{
+			Com_Printf(S_COLOR_YELLOW "WARNING: re.RegisterFont is NULL\n");
+			return 0;
+		}
 		re.RegisterFont(VMA(1), args[2], VMA(3), (args[4] == qtrue));
 		return 0;
 	case UI_MEMSET:
@@ -1296,20 +1357,46 @@ intptr_t CL_UISystemCalls(intptr_t *args)
 	case UI_CEIL:
 		return Q_FloatAsInt(ceil(VMF(1)));
 	case UI_PC_ADD_GLOBAL_DEFINE:
+		if (!botlib_export || !botlib_export->PC_AddGlobalDefine)
+		{
+			return 0;
+		}
 		return botlib_export->PC_AddGlobalDefine(VMA(1));
 	case UI_PC_REMOVE_ALL_GLOBAL_DEFINES:
-		botlib_export->PC_RemoveAllGlobalDefines();
+		if (botlib_export && botlib_export->PC_RemoveAllGlobalDefines)
+		{
+			botlib_export->PC_RemoveAllGlobalDefines();
+		}
 		return 0;
 	case UI_PC_LOAD_SOURCE:
+		if (!botlib_export || !botlib_export->PC_LoadSourceHandle)
+		{
+			return 0;
+		}
 		return botlib_export->PC_LoadSourceHandle(VMA(1));
 	case UI_PC_FREE_SOURCE:
+		if (!botlib_export || !botlib_export->PC_FreeSourceHandle)
+		{
+			return 0;
+		}
 		return botlib_export->PC_FreeSourceHandle(args[1]);
 	case UI_PC_READ_TOKEN:
+		if (!botlib_export || !botlib_export->PC_ReadTokenHandle)
+		{
+			return 0;
+		}
 		return botlib_export->PC_ReadTokenHandle(args[1], VMA(2));
 	case UI_PC_SOURCE_FILE_AND_LINE:
+		if (!botlib_export || !botlib_export->PC_SourceFileAndLine)
+		{
+			return 0;
+		}
 		return botlib_export->PC_SourceFileAndLine(args[1], VMA(2), VMA(3));
 	case UI_PC_UNREAD_TOKEN:
-		botlib_export->PC_UnreadLastTokenHandle(args[1]);
+		if (botlib_export && botlib_export->PC_UnreadLastTokenHandle)
+		{
+			botlib_export->PC_UnreadLastTokenHandle(args[1]);
+		}
 		return 0;
 	case UI_S_STOPBACKGROUNDTRACK:
 		S_StopBackgroundTrack();
@@ -1361,7 +1448,12 @@ intptr_t CL_UISystemCalls(intptr_t *args)
 	case UI_CVAR_SET_DESCRIPTION:
 		return Cvar_SetDescriptionByName(VMA(1), VMA(2));
 	default:
+#ifdef __EMSCRIPTEN__
+		Com_Printf(S_COLOR_YELLOW "WARNING: unimplemented UI system trap: %ld\n", (long int)args[0]);
+		return 0;
+#else
 		Com_Error(ERR_DROP, "Bad UI system trap: %ld", (long int) args[0]);
+#endif
 	}
 
 	return 0; // never reached, Com_Error quits ...

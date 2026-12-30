@@ -1637,7 +1637,17 @@ void Menu_New(int handle)
 		{
 			Menu_PostParse(menu);
 			menuCount++;
+#ifdef __EMSCRIPTEN__
+			Com_DPrintf("ETJS Menu_New '%s' count=%d\n",
+			           menu->window.name[0] ? menu->window.name : "?", menuCount);
+#endif
 		}
+#ifdef __EMSCRIPTEN__
+		else
+		{
+			Com_DPrintf("ETJS Menu_Parse failed count=%d\n", menuCount);
+		}
+#endif
 	}
 }
 

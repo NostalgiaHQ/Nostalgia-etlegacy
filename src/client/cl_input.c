@@ -34,6 +34,9 @@
  */
 
 #include "client.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 double  frame_msec;
 int64_t frame_usec;
@@ -60,6 +63,11 @@ at the same time.
 */
 
 static kbutton_t kb[NUM_BUTTONS];
+#ifdef __EMSCRIPTEN__
+static int etjsMoveForward;
+static int etjsMoveRight;
+static int etjsMoveUp;
+#endif
 
 // doubleTap button mapping
 static kbuttons_t dtmapping[] =
@@ -769,9 +777,42 @@ void CL_KeyMove(usercmd_t *cmd)
 	forward += movespeed * CL_KeyState(&kb[KB_FORWARD]);
 	forward -= movespeed * CL_KeyState(&kb[KB_BACK]);
 
+#ifdef __EMSCRIPTEN__
+	/* Browser holds are applied here so they cannot be lost to key-timing. */
+	if (etjsMoveForward > 0)
+	{
+		forward += movespeed;
+	}
+	else if (etjsMoveForward < 0)
+	{
+		forward -= movespeed;
+	}
+	if (etjsMoveRight > 0)
+	{
+		side += movespeed;
+	}
+	else if (etjsMoveRight < 0)
+	{
+		side -= movespeed;
+	}
+	if (etjsMoveUp > 0)
+	{
+		up += movespeed;
+	}
+	else if (etjsMoveUp < 0)
+	{
+		up -= movespeed;
+	}
+#endif
+
 	cmd->forwardmove = ClampChar(forward);
 	cmd->rightmove   = ClampChar(side);
 	cmd->upmove      = ClampChar(up);
+#ifdef __EMSCRIPTEN__
+	Cvar_Set("etjs_fwd", va("%d", (int)cmd->forwardmove));
+	Cvar_Set("etjs_right", va("%d", (int)cmd->rightmove));
+	Cvar_Set("etjs_up", va("%d", (int)cmd->upmove));
+#endif
 
 	// double tap
 	cmd->doubleTap = DT_NONE; // reset
@@ -1043,6 +1084,21 @@ void CL_CmdButtons(usercmd_t *cmd)
 		kb[KB_WBUTTONS0 + i].wasPressed = qfalse;
 	}
 
+#ifdef __EMSCRIPTEN__
+	/* In browser builds, do not set BUTTON_TALK from leftover catchers.
+	 * Leftover CGAME state after limbo made pmove zero movement. Drop only
+	 * that leftover — do not clear
+	 * KEYCATCH_UI or Escape / the in-game menu can never stay up. */
+	if (cls.state == CA_ACTIVE && !(cls.keyCatchers & KEYCATCH_CONSOLE))
+	{
+		if (!Cvar_VariableIntegerValue("etjs_limbo")
+		    && !Cvar_VariableIntegerValue("etjs_intermission"))
+		{
+			cls.keyCatchers &= ~KEYCATCH_CGAME;
+		}
+	}
+	else
+#endif
 	if (cls.keyCatchers && !cl_bypassMouseInput->integer)
 	{
 		cmd->buttons |= BUTTON_TALK;
@@ -1060,6 +1116,9 @@ void CL_CmdButtons(usercmd_t *cmd)
 	{
 		kb[dtmapping[i]].wasPressed = qfalse;
 	}
+#ifdef __EMSCRIPTEN__
+	Cvar_Set("etjs_atk", (cmd->buttons & BUTTON_ATTACK) ? "1" : "0");
+#endif
 }
 
 /**
@@ -1081,6 +1140,13 @@ void CL_FinishMove(usercmd_t *cmd)
 	// can be determined without allowing cheating
 	cmd->serverTime = cl.serverTime;
 
+#ifdef __EMSCRIPTEN__
+	if (Cvar_VariableIntegerValue("etjs_resetlook"))
+	{
+		cl.viewangles[PITCH] = 0.f;
+		Cvar_Set("etjs_resetlook", "0");
+	}
+#endif
 	for (i = 0 ; i < 3 ; i++)
 	{
 		cmd->angles[i] = ANGLE2SHORT(cl.viewangles[i]);
@@ -1165,6 +1231,14 @@ usercmd_t CL_CreateCmd(void)
 void CL_CreateNewCommands(void)
 {
 	int cmdNum;
+
+#ifdef __EMSCRIPTEN__
+	if (cl.cmdMask <= 0 || cl.cmdBackup <= 0 || cl.cmdBackup > CMD_BACKUP_ETL)
+	{
+		cl.cmdBackup = CMD_BACKUP_ETL;
+		cl.cmdMask   = CMD_MASK_ETL;
+	}
+#endif
 
 	// no need to create usercmds until we have a gamestate
 	if (cls.state < CA_PRIMED)
@@ -1288,13 +1362,29 @@ qboolean CL_ReadyToSendPacket(void)
 void CL_WritePacket(void)
 {
 	msg_t     buf;
-	byte      data[MAX_MSGLEN];
+#ifdef __EMSCRIPTEN__
+	static byte data[MAX_MSGLEN] __attribute__((aligned(16)));
+#else
+	byte      data[MAX_MSGLEN] __attribute__((aligned(16)));
+#endif
 	int       i, j;
 	usercmd_t *cmd, *oldcmd;
 	usercmd_t nullcmd;
 	int       packetNum;
 	int       oldPacketNum;
 	int       count, key;
+
+#ifdef __EMSCRIPTEN__
+	if (cl.cmdMask <= 0 || cl.cmdBackup <= 0 || cl.cmdBackup > CMD_BACKUP_ETL)
+	{
+		cl.cmdBackup = CMD_BACKUP_ETL;
+		cl.cmdMask   = CMD_MASK_ETL;
+	}
+	if (clc.reliableSequence - clc.reliableAcknowledge > MAX_RELIABLE_COMMANDS)
+	{
+		clc.reliableAcknowledge = clc.reliableSequence;
+	}
+#endif
 
 	// don't send anything if playing back a demo
 	if (clc.demo.playing || cls.state == CA_CINEMATIC)
@@ -1330,6 +1420,12 @@ void CL_WritePacket(void)
 	// typically several unacknowledged cp or userinfo commands stacked up
 	for (i = clc.reliableAcknowledge + 1 ; i <= clc.reliableSequence ; i++)
 	{
+#ifdef __EMSCRIPTEN__
+		if (i - clc.reliableAcknowledge > 8)
+		{
+			break;
+		}
+#endif
 		MSG_WriteByte(&buf, clc_clientCommand);
 		MSG_WriteLong(&buf, i);
 		MSG_WriteString(&buf, clc.reliableCommands[i & (MAX_RELIABLE_COMMANDS - 1)]);
@@ -1348,6 +1444,9 @@ void CL_WritePacket(void)
 	}
 	oldPacketNum = (clc.netchan.outgoingSequence - 1 - cl_packetdup->integer) & PACKET_MASK;
 	count        = cl.cmdNumber - cl.outPackets[oldPacketNum].p_cmdNumber;
+#ifdef __EMSCRIPTEN__
+	count = (cl.cmdNumber > 0) ? 1 : 0;
+#endif
 	if (count > MAX_PACKET_USERCMDS)
 	{
 		Com_DPrintf("WARNING: exceeded max usercmds per packet limit %i/%i\n", count, MAX_PACKET_USERCMDS);
@@ -1361,6 +1460,9 @@ void CL_WritePacket(void)
 		}
 
 		// begin a client move command
+#ifdef __EMSCRIPTEN__
+		MSG_WriteByte(&buf, clc_moveNoDelta);
+#else
 		if (cl_nodelta->integer || !cl.snap.valid || clc.demo.waiting
 		    || clc.serverMessageSequence != cl.snap.messageNum)
 		{
@@ -1370,6 +1472,7 @@ void CL_WritePacket(void)
 		{
 			MSG_WriteByte(&buf, clc_move);
 		}
+#endif
 
 		// write the command count
 		MSG_WriteByte(&buf, count);
@@ -1385,9 +1488,21 @@ void CL_WritePacket(void)
 		for (i = 0 ; i < count ; i++)
 		{
 			j   = (cl.cmdNumber - count + i + 1) & cl.cmdMask;
+#ifdef __EMSCRIPTEN__
+			if (j < 0 || j >= CMD_BACKUP_ETL)
+			{
+				continue;
+			}
+#endif
 			cmd = &cl.cmds[j];
 			MSG_WriteDeltaUsercmdKey(&buf, key, oldcmd, cmd);
 			oldcmd = cmd;
+#ifdef __EMSCRIPTEN__
+			if (buf.overflowed)
+			{
+				break;
+			}
+#endif
 		}
 	}
 
@@ -1402,6 +1517,17 @@ void CL_WritePacket(void)
 	{
 		Com_Printf("%i ", buf.cursize);
 	}
+#ifdef __EMSCRIPTEN__
+	{
+		static int etjsWriteLog;
+		if (etjsWriteLog < 8)
+		{
+			Com_DPrintf("ETJS WritePacket state=%d size=%d overflow=%d countReady=%d\n",
+			           cls.state, buf.cursize, (int)buf.overflowed, cl.cmdNumber);
+			etjsWriteLog++;
+		}
+	}
+#endif
 	CL_Netchan_Transmit(&clc.netchan, &buf);
 
 	// clients never really should have messages large enough
@@ -1452,6 +1578,26 @@ void CL_SendCmd(void)
 	CL_WritePacket();
 }
 
+#ifdef __EMSCRIPTEN__
+void ETJS_AddLook(float yaw, float pitch);
+
+/**
+ * @brief Turn the local view by argv(1) degrees. Used by the browser harness
+ * to drive a visible look without depending on SDL key mapping.
+ */
+static void CL_ETJSYaw_f(void)
+{
+	float delta = (float)atof(Cmd_Argv(1));
+
+	if (delta == 0.f)
+	{
+		delta = 30.f;
+	}
+	ETJS_AddLook(delta, 0.f);
+	Com_DPrintf("ETJS yaw now %.1f (delta %.1f)\n", cl.viewangles[YAW], delta);
+}
+#endif
+
 /**
  * @brief CL_InitInput
  */
@@ -1463,6 +1609,9 @@ void CL_InitInput(void)
 	Cmd_AddCommand("-movedown", IN_DownUp);
 	Cmd_AddCommand("+left", IN_LeftDown);
 	Cmd_AddCommand("-left", IN_LeftUp);
+#ifdef __EMSCRIPTEN__
+	Cmd_AddCommand("etjsyaw", CL_ETJSYaw_f);
+#endif
 	Cmd_AddCommand("+right", IN_RightDown);
 	Cmd_AddCommand("-right", IN_RightUp);
 	Cmd_AddCommand("+forward", IN_ForwardDown);
@@ -1532,3 +1681,241 @@ void CL_ClearKeys(void)
 {
 	Com_Memset(kb, 0, sizeof(kb));
 }
+
+#ifdef __EMSCRIPTEN__
+/**
+ * Immediate look offset from the page (mouse/keyboard). Updates the
+ * client viewangles so the next usercmd and predicted view rotate.
+ */
+EMSCRIPTEN_KEEPALIVE
+void ETJS_AddLook(float yaw, float pitch)
+{
+	static int lookLog;
+
+	/* Follow-cam: local mouse must not rotate the followed player's view. */
+	if (cls.state == CA_ACTIVE && cl.snap.valid && (cl.snap.ps.pm_flags & 4096))
+	{
+		return;
+	}
+	if (Cvar_VariableIntegerValue("etjs_resetlook"))
+	{
+		cl.viewangles[PITCH] = 0.f;
+		Cvar_Set("etjs_resetlook", "0");
+	}
+
+	/* Usercmd pitch is cyclic. Canonicalize hook-produced values such as 355
+	 * to -5 before applying the browser delta and the manual-look clamp. */
+	cl.viewangles[PITCH] = AngleNormalize180(cl.viewangles[PITCH]);
+	cl.viewangles[YAW]   += yaw;
+	cl.viewangles[PITCH] += pitch;
+	if (cl.viewangles[PITCH] > 89.f)
+	{
+		cl.viewangles[PITCH] = 89.f;
+	}
+	else if (cl.viewangles[PITCH] < -89.f)
+	{
+		cl.viewangles[PITCH] = -89.f;
+	}
+	Cvar_Set("etjs_yaw", va("%d", (int)cl.viewangles[YAW]));
+	Cvar_Set("etjs_pitch", va("%d", (int)cl.viewangles[PITCH]));
+	if (lookLog < 8 && (yaw != 0.f || pitch != 0.f))
+	{
+		Com_DPrintf("ETJS look yaw=%.1f pitch=%.1f -> %.1f %.1f\n",
+		           yaw, pitch, cl.viewangles[YAW], cl.viewangles[PITCH]);
+		lookLog++;
+	}
+}
+
+extern qboolean ETJS_StartupMenuClick(float x640, float y640);
+
+EMSCRIPTEN_KEEPALIVE
+void ETJS_KeyEvent(int key, int down)
+{
+	if (!key)
+	{
+		return;
+	}
+	if (down && cls.state == CA_DISCONNECTED)
+	{
+		/* Official parsed MAIN owns clicks. The leftover C-drawn JOIN
+		 * hit-test must not swallow mouse1 when those menus loaded. */
+		if (key == K_MOUSE1 && Cvar_VariableIntegerValue("etjs_menucount") <= 0)
+		{
+			if (ETJS_StartupMenuClick(Cvar_VariableValue("etjs_cx"), Cvar_VariableValue("etjs_cy")))
+			{
+				return;
+			}
+		}
+	}
+	CL_KeyEvent(key, down ? qtrue : qfalse, Sys_Milliseconds());
+}
+
+EMSCRIPTEN_KEEPALIVE
+void ETJS_CharEvent(int ch)
+{
+	if (ch > 0)
+	{
+		CL_CharEvent(ch);
+	}
+}
+
+/**
+ * Open text or voice communication synchronously from the browser input
+ * bridge. Queuing these commands from JavaScript races pointer-lock loss and
+ * leaves the page guessing whether the UI catcher actually opened.
+ *
+ * mode 1: global chat, mode 2: team chat, mode 3: quick voice menu
+ */
+EMSCRIPTEN_KEEPALIVE
+int ETJS_OpenCommunication(int mode)
+{
+	const char *command;
+	int menu;
+	intptr_t activeMenu;
+	int opened;
+
+	Com_Printf("ETJS communication request mode=%d state=%d cg=%d ui=%d catchers=%d active=%ld\n",
+	           mode, (int)cls.state, cgvm ? 1 : 0, uivm ? 1 : 0,
+	           cls.keyCatchers,
+	           uivm ? (long)VM_Call(uivm, UI_GET_ACTIVE_MENU) : -1L);
+
+	if (cls.state != CA_ACTIVE || !cgvm || !uivm)
+	{
+		Com_Printf("ETJS communication unavailable (state=%d cg=%d ui=%d)\n",
+		           (int)cls.state, cgvm ? 1 : 0, uivm ? 1 : 0);
+		return 0;
+	}
+
+	switch (mode)
+	{
+		case 1:
+			command = "messagemode";
+			menu = UIMENU_INGAME_MESSAGEMODE;
+			break;
+		case 2:
+			command = "messagemode2";
+			menu = UIMENU_INGAME_MESSAGEMODE;
+			break;
+		case 3:
+			command = "mp_quickmessage";
+			menu = UIMENU_WM_QUICKMESSAGE;
+			break;
+		default: return 0;
+	}
+
+	/* Execute the stock cgame command synchronously.  In particular,
+	 * CG_QuickMessage_f clears cgame event handling before it asks the UI VM to
+	 * open the voice menu.  Calling UI_SET_ACTIVE_MENU here skipped that state
+	 * transition, so the next cgame frame immediately reclaimed input and T,
+	 * Y, V and Escape all appeared to do nothing in the browser. */
+	Cmd_ExecuteString(command);
+	activeMenu = VM_Call(uivm, UI_GET_ACTIVE_MENU);
+	opened = (cls.keyCatchers & KEYCATCH_UI) != 0 && activeMenu == menu;
+	Com_Printf("ETJS communication result mode=%d command=%s requested=%d active=%ld catchers=%d opened=%d\n",
+	           mode, command, menu, (long)activeMenu, cls.keyCatchers, opened);
+	return opened;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int ETJS_CvarInt(const char *name)
+{
+	if (!name || !name[0])
+	{
+		return 0;
+	}
+	return Cvar_VariableIntegerValue(name);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void ETJS_SetMove(int forward, int right, int up)
+{
+	static int moveLog;
+
+	etjsMoveForward = forward;
+	etjsMoveRight   = right;
+	etjsMoveUp      = up;
+
+	kb[KB_FORWARD].active   = (forward > 0) ? qtrue : qfalse;
+	kb[KB_BACK].active      = (forward < 0) ? qtrue : qfalse;
+	kb[KB_MOVERIGHT].active = (right > 0) ? qtrue : qfalse;
+	kb[KB_MOVELEFT].active  = (right < 0) ? qtrue : qfalse;
+	kb[KB_UP].active        = (up > 0) ? qtrue : qfalse;
+	kb[KB_DOWN].active      = (up < 0) ? qtrue : qfalse;
+
+	if (moveLog < 8 && (forward || right || up))
+	{
+		Com_DPrintf("ETJS SetMove f=%d r=%d u=%d catchers=%d\n",
+		           forward, right, up, cls.keyCatchers);
+		moveLog++;
+	}
+}
+
+EMSCRIPTEN_KEEPALIVE
+void ETJS_MouseEvent(int dx, int dy)
+{
+	CL_MouseEvent(dx, dy, Sys_Milliseconds());
+}
+
+EMSCRIPTEN_KEEPALIVE
+void ETJS_SetCursor(float x, float y)
+{
+	static float lastx = 320.f;
+	static float lasty = 240.f;
+	int          dx    = (int)(x - lastx);
+	int          dy    = (int)(y - lasty);
+
+	Cvar_Set("etjs_cx", va("%f", x));
+	Cvar_Set("etjs_cy", va("%f", y));
+	lastx = x;
+	lasty = y;
+
+	if (uivm && (cls.keyCatchers & KEYCATCH_UI))
+	{
+		/* Pin then place so a page click hits the official 640-space control. */
+		VM_Call(uivm, UI_MOUSE_EVENT, -10000, -10000);
+		VM_Call(uivm, UI_MOUSE_EVENT, (int)x, (int)y);
+	}
+	else if (cgvm && (cls.keyCatchers & KEYCATCH_CGAME))
+	{
+		/* Cgame panels consume relative deltas. Pin and place the cursor so
+		 * browser coordinates remain exact across limbo/debrief transitions. */
+		VM_Call(cgvm, CG_MOUSE_EVENT, -10000, -10000);
+		VM_Call(cgvm, CG_MOUSE_EVENT, (int)x, (int)y);
+	}
+}
+
+#ifdef __EMSCRIPTEN__
+extern glconfig_t glConfig;
+#endif
+
+EMSCRIPTEN_KEEPALIVE
+void ETJS_SetResolution(int w, int h)
+{
+	extern qboolean com_fullyInitialized;
+
+	if (!com_fullyInitialized)
+	{
+		return;
+	}
+	if (w < 320)
+	{
+		w = 320;
+	}
+	if (h < 240)
+	{
+		h = 240;
+	}
+	cls.glconfig.vidWidth      = w;
+	cls.glconfig.vidHeight     = h;
+	cls.glconfig.windowAspect  = (float)w / (float)h;
+	cls.glconfig.windowWidth   = w;
+	cls.glconfig.windowHeight  = h;
+	glConfig.vidWidth          = w;
+	glConfig.vidHeight         = h;
+	glConfig.windowAspect      = cls.glconfig.windowAspect;
+	glConfig.windowWidth       = w;
+	glConfig.windowHeight      = h;
+	Cvar_Set("r_customwidth", va("%d", w));
+	Cvar_Set("r_customheight", va("%d", h));
+}
+#endif

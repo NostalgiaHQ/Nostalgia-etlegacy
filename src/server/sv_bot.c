@@ -555,6 +555,15 @@ void SV_BotInitBotLib(void)
 	botlib_import.BotDrawPolygon = BotImport_DrawPolygon;
 
 	botlib_export = GetBotLibAPI(BOTLIB_API_VERSION, &botlib_import);
+#ifdef __EMSCRIPTEN__
+	if (botlib_export && botlib_export->BotLibSetup)
+	{
+		botlib_export->BotLibSetup(qfalse);
+	}
+	Com_DPrintf("ETJS botlib_export=%p PC_LoadSource=%p\n",
+	           (void *)botlib_export,
+	           botlib_export ? (void *)botlib_export->PC_LoadSourceHandle : NULL);
+#endif
 }
 
 //  * * * BOT AI CODE IS BELOW THIS POINT * * *

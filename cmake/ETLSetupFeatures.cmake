@@ -10,7 +10,7 @@ set(SRC "${PROJECT_SOURCE_DIR}/src")
 #-----------------------------------------------------------------
 if(BUILD_CLIENT)
 
-	if(NOT WIN32 AND NOT APPLE AND NOT ANDROID) # Dependency of GLEW and SDL_syswm.h
+	if(NOT WIN32 AND NOT APPLE AND NOT ANDROID AND NOT EMSCRIPTEN) # Dependency of GLEW and SDL_syswm.h
 		find_package(X11 REQUIRED)
 		target_include_directories(client_libraries INTERFACE ${X11_INCLUDE_DIR})
 	endif()
@@ -39,7 +39,10 @@ if(BUILD_CLIENT)
 	endif()
 
 	# temp. added vulkan to the list of dependencies
-	if(FEATURE_RENDERER1 OR FEATURE_RENDERER2 OR FEATURE_RENDERER_VULKAN)
+	if(EMSCRIPTEN AND FEATURE_RENDERER1)
+		# WebGL via Emscripten GLEW emulation
+		target_compile_definitions(renderer_gl1_libraries INTERFACE GL_GLEXT_PROTOTYPES=1)
+	elseif(FEATURE_RENDERER1 OR FEATURE_RENDERER2 OR FEATURE_RENDERER_VULKAN)
 		# ghost target to link all opengl renderer libraries
 		add_library(opengl_renderer_libs INTERFACE)
 		if(NOT BUNDLED_GLEW)
@@ -84,7 +87,10 @@ if(BUILD_CLIENT)
 		target_link_libraries(renderer_vulkan_libraries INTERFACE Vulkan::Vulkan)
 	endif()
 
-	if(NOT BUNDLED_SDL)
+	if(EMSCRIPTEN)
+		# SDL2 comes from Emscripten's -sUSE_SDL=2 port
+		target_compile_definitions(client_libraries INTERFACE HAVE_SDL)
+	elseif(NOT BUNDLED_SDL)
 		find_package(SDL2 2.0.8 REQUIRED)
 		target_link_libraries(client_libraries INTERFACE ${SDL2_LIBRARY})
 		target_include_directories(client_libraries INTERFACE ${SDL2_INCLUDE_DIR})
@@ -99,7 +105,9 @@ if(BUILD_CLIENT)
 	# localization support forces SDL icons and keeps the dependency count down
 	target_compile_definitions(client_libraries INTERFACE HAVE_SDL)
 
-	if(NOT BUNDLED_JPEG)
+	if(EMSCRIPTEN)
+		# libjpeg from Emscripten -sUSE_LIBJPEG=1
+	elseif(NOT BUNDLED_JPEG)
 		find_package(JPEGTURBO)
 		if(JPEGTURBO_FOUND)
 			target_link_libraries(renderer_libraries INTERFACE ${JPEG_LIBRARIES})
@@ -383,7 +391,10 @@ endif(BUILD_MOD)
 # Server/Common features
 #-----------------------------------------------------------------
 if(BUILD_CLIENT OR BUILD_SERVER)
-    if(NOT BUNDLED_ZLIB)
+    if(EMSCRIPTEN)
+        # zlib from Emscripten -sUSE_ZLIB=1; minizip from etjs_minizip
+        target_compile_definitions(engine_libraries INTERFACE BUNDLED_MINIZIP)
+    elseif(NOT BUNDLED_ZLIB)
         find_package(ZLIB 1.2.8 REQUIRED)
         target_link_libraries(engine_libraries INTERFACE ${ZLIB_LIBRARIES})
         target_include_directories(engine_libraries INTERFACE ${ZLIB_INCLUDE_DIRS})
@@ -399,7 +410,9 @@ if(BUILD_CLIENT OR BUILD_SERVER)
         endif()
     endif()
 
-    if(NOT BUNDLED_MINIZIP)
+    if(EMSCRIPTEN)
+        # already linked etjs_minizip
+    elseif(NOT BUNDLED_MINIZIP)
         find_package(MiniZip REQUIRED)
         target_link_libraries(engine_libraries INTERFACE ${MINIZIP_LIBRARIES})
         target_include_directories(engine_libraries INTERFACE ${MINIZIP_INCLUDE_DIRS})
@@ -412,7 +425,19 @@ if(BUILD_CLIENT OR BUILD_SERVER)
     endif()
 endif()
 
-if(NOT BUNDLED_CJSON)
+if(EMSCRIPTEN OR WEB_CJSON)
+	# The browser client has no system libraries, so it brings cJSON. -DWEB_CJSON=ON builds a server with the same copy.
+	if(NOT TARGET etjs_cjson)
+		set(_etjs_cjson "${CMAKE_SOURCE_DIR}/web/third_party/cjson")
+		add_library(etjs_cjson STATIC "${_etjs_cjson}/cJSON.c")
+		target_include_directories(etjs_cjson PUBLIC "${_etjs_cjson}")
+	endif()
+	target_link_libraries(etl_json INTERFACE etjs_cjson)
+	target_include_directories(etl_json INTERFACE "${_etjs_cjson}")
+	# json.h includes <cjson/cJSON.h> unless BUNDLED_CJSON
+	target_compile_definitions(etl_json INTERFACE BUNDLED_CJSON)
+	# so BUNDLED_CJSON looks for "cJSON.h" - add include
+elseif(NOT BUNDLED_CJSON)
 	if(NOT ANDROID)
 		find_package(cJSON REQUIRED)
 		target_link_libraries(etl_json INTERFACE ${CJSON_LIBRARIES})
