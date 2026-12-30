@@ -815,12 +815,8 @@ intptr_t CL_CgameSystemCalls(intptr_t *args)
 		return re.MarkFragments(args[1], VMA(2), VMA(3), args[4], VMA(5), args[6], VMA(7));
 
 	case CG_R_PROJECTDECAL:
-#ifdef __EMSCRIPTEN__
-		return 0;
-#else
 		re.ProjectDecal(args[1], args[2], VMA(3), VMA(4), VMA(5), args[6], args[7]);
 		return 0;
-#endif
 	case CG_R_CLEARDECALS:
 		re.ClearDecals();
 		return 0;

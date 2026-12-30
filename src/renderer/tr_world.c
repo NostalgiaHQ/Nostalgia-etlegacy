@@ -245,10 +245,6 @@ static void R_AddWorldSurface(msurface_t *surf, shader_t *shader, int dlightMap,
 {
 	int frontFace;
 
-#ifdef __EMSCRIPTEN__
-	decalBits = 0;
-#endif
-
 	if (surf->viewCount == tr.viewCount)
 	{
 		return;     // already in this view
@@ -486,10 +482,6 @@ static void R_AddLeafSurfaces(mnode_t *node, int dlightBits, int decalBits)
 		mark++;
 	}
 }
-
-#ifdef __EMSCRIPTEN__
-static int etjsWorldFrames;
-#endif
 
 /**
  * @brief R_RecursiveWorldNode
@@ -840,12 +832,6 @@ static void R_MarkLeaves(void)
  */
 void R_AddWorldSurfaces(void)
 {
-#ifdef __EMSCRIPTEN__
-	if (!r_drawWorld->integer)
-	{
-		r_drawWorld->integer = 1;
-	}
-#endif
 	if (!r_drawWorld->integer)
 	{
 		return;
@@ -866,11 +852,7 @@ void R_AddWorldSurfaces(void)
 	ClearBounds(tr.viewParms.visBounds[0], tr.viewParms.visBounds[1]);
 
 	// render sky or world?
-#ifdef __EMSCRIPTEN__
-	if (0)
-#else
 	if ((tr.refdef.rdflags & RDF_SKYBOXPORTAL) && tr.world->numSkyNodes > 0)
-#endif
 	{
 		int     i;
 		mnode_t **node;
@@ -881,11 +863,6 @@ void R_AddWorldSurfaces(void)
 	else
 	{
 		// determine which leaves are in the PVS / areamask
-#ifdef __EMSCRIPTEN__
-		etjsWorldFrames++;
-		R_MarkLeaves();
-		R_RecursiveWorldNode(tr.world->nodes, 255, tr.refdef.dlightBits, 0);
-#else
 		R_MarkLeaves();
 
 		// perform frustum culling and add all the potentially visible surfaces
@@ -893,7 +870,6 @@ void R_AddWorldSurfaces(void)
 
 		// add decal surfaces
 		R_AddDecalSurfaces(tr.world->bmodels);
-#endif
 	}
 
 	// clear brush model

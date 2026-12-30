@@ -101,10 +101,7 @@ void R_IssueRenderCommands(qboolean runPerformanceCounters)
 
 	etl_assert(cmdList != NULL);
 	// add an end-of-list command
-	{
-		int endCmd = RC_END_OF_LIST;
-		Com_Memcpy(cmdList->cmds + cmdList->used, &endCmd, sizeof(endCmd));
-	}
+	*(int *)(cmdList->cmds + cmdList->used) = RC_END_OF_LIST;
 
 	// clear it out, in case this is a sync and not a buffer flip
 	cmdList->used = 0;
@@ -457,17 +454,6 @@ void RE_BeginFrame(void)
 
 	R_ClearHudFBO();
 	R_BindMainFBO();
-#ifdef __EMSCRIPTEN__
-	/* Fullscreen menus and loading panels retain ET's authored 4:3 aspect in
-	 * the browser. Clear the entire physical framebuffer first so the unused
-	 * bars stay black and cannot retain cursor/menu pixels from prior frames. */
-	glViewport(0, 0, glConfig.vidWidth, glConfig.vidHeight);
-	glScissor(0, 0, glConfig.vidWidth, glConfig.vidHeight);
-	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-	glDepthMask(GL_TRUE);
-	glClearColor(0.f, 0.f, 0.f, 1.f);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-#endif
 
 	// do overdraw measurement
 	if (r_measureOverdraw->integer)
@@ -522,9 +508,7 @@ void RE_BeginFrame(void)
 	}
 
 	// check for errors
-#ifndef __EMSCRIPTEN__
 	GL_CheckErrors();
-#endif
 
 	// draw buffer stuff
 	cmd = R_GetCommandBuffer(sizeof(*cmd));
@@ -562,11 +546,8 @@ void RE_EndFrame(int *frontEndMsec, int *backEndMsec)
 	cmdList = &backEndData->commands;
 	etl_assert(cmdList != NULL);
 	// add swap-buffers command
-	{
-		int swapCmd = RC_SWAP_BUFFERS;
-		Com_Memcpy(cmdList->cmds + cmdList->used, &swapCmd, sizeof(swapCmd));
-	}
-	cmdList->used += PAD(sizeof(swapBuffersCommand_t), sizeof(intptr_t));
+	*( int * )(cmdList->cmds + cmdList->used) = RC_SWAP_BUFFERS;
+	cmdList->used                            += PAD(sizeof(swapBuffersCommand_t), sizeof(intptr_t));
 
 	R_IssueRenderCommands(qtrue);
 

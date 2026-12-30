@@ -762,10 +762,8 @@ void RE_RegisterFont(const char *fontName, int pointSize, void *output, qboolean
 		pointSize = 12;
 	}
 
-#ifndef __EMSCRIPTEN__
 	// make sure the render thread is stopped
 	R_IssuePendingRenderCommands();
-#endif
 
 	if (!R_GetFont(fontName, pointSize, font, extended))
 	{

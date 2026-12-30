@@ -37,7 +37,6 @@
 #include "../qcommon/q_unicode.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
-extern int etjsInMatch;
 #endif
 
 qboolean scr_initialized;           // ready to draw
@@ -870,8 +869,7 @@ void SCR_UpdateScreen(void)
 		return;             // not initialized yet
 	}
 #ifdef __EMSCRIPTEN__
-	etjsInMatch = (cls.state == CA_ACTIVE);
-	Cvar_Set("etjs_ingame", etjsInMatch ? "1" : "0");
+	Cvar_Set("etjs_ingame", (cls.state == CA_ACTIVE) ? "1" : "0");
 	Cvar_Set("etjs_uiopen", (cls.keyCatchers & KEYCATCH_UI) ? "1" : "0");
 #endif
 

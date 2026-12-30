@@ -1255,7 +1255,12 @@ void GLimp_Init(glconfig_t *glConfig, const char *glConfigString)
 
 success:
 	// Only using SDL_SetWindowBrightness to determine if hardware gamma is supported
+#ifdef __EMSCRIPTEN__
+	// the page cannot change the screen's brightness: the renderer's own program does, unless this is off
+	glConfig->deviceSupportsGamma = !r_ignorehwgamma->integer;
+#else
 	glConfig->deviceSupportsGamma = !r_ignorehwgamma->integer && SDL_SetWindowBrightness(main_window, 1.0f) >= 0;
+#endif
 
 	re.InitOpenGL();
 

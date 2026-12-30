@@ -815,11 +815,7 @@ void GL_SetDefaultState(void)
 
 	glCullFace(GL_FRONT);
 
-#ifdef __EMSCRIPTEN__
-	R_ES2_Init();
-#else
 	glColor4f(1, 1, 1, 1);
-#endif
 
 	// initialize downstream texture unit if we're running
 	// in a multitexture environment
@@ -828,33 +824,25 @@ void GL_SetDefaultState(void)
 		GL_SelectTexture(1);
 		GL_TextureMode(r_textureMode->string);
 		GL_TexEnv(GL_MODULATE);
-#ifndef __EMSCRIPTEN__
 		glDisable(GL_TEXTURE_2D);
-#endif
 		GL_SelectTexture(0);
 	}
 
-#ifndef __EMSCRIPTEN__
 	glEnable(GL_TEXTURE_2D);
-#endif
 	GL_TextureMode(r_textureMode->string);
 	GL_TexEnv(GL_MODULATE);
 
-#ifndef __EMSCRIPTEN__
 	glShadeModel(GL_SMOOTH);
-#endif
 	glDepthFunc(GL_LEQUAL);
 
-#ifndef __EMSCRIPTEN__
 	// the vertex array is always enabled, but the color and texture
 	// arrays are enabled and disabled around the compiled vertex array call
 	glEnableClientState(GL_VERTEX_ARRAY);
-	glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-#endif
 
 	// make sure our GL state vector is set correctly
 	glState.glStateBits = GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_TRUE;
 
+	glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 	glDepthMask(GL_TRUE);
 	glDisable(GL_DEPTH_TEST);
 	glEnable(GL_SCISSOR_TEST);

@@ -176,8 +176,8 @@ include(cmake/ETLTargets.cmake)
 
 if(EMSCRIPTEN)
 	target_link_libraries(engine_libraries INTERFACE etjs_minizip)
+	target_link_libraries(renderer_libraries INTERFACE etjs_glew)
 	target_compile_definitions(engine_libraries INTERFACE BUNDLED_MINIZIP=1)
-	# Use Emscripten's GLEW emulation (sysroot GL/glew.h + -lGLEW)
 endif()
 
 # Platform specific compiler settings

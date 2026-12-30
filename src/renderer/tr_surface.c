@@ -337,7 +337,7 @@ void RB_SurfacePolychain(srfPoly_t *p)
 		VectorCopy(p->verts[i].xyz, tess.xyz[numv]);
 		tess.texCoords[numv][0][0]       = p->verts[i].st[0];
 		tess.texCoords[numv][0][1]       = p->verts[i].st[1];
-		Com_Memcpy(&tess.vertexColors[numv], p->verts[i].modulate, 4);
+		*(int *)&tess.vertexColors[numv] = *(int *)p->verts[i].modulate;
 
 		numv++;
 	}
@@ -406,7 +406,7 @@ void RB_SurfaceTriangles(srfTriangles_t *srf)
 			texCoords[2] = dv->lightmap[0];
 			texCoords[3] = dv->lightmap[1];
 
-			Com_Memcpy(color, dv->color, 4);
+			*(int *)color = *(int *)dv->color;
 		}
 	}
 	else
@@ -423,7 +423,7 @@ void RB_SurfaceTriangles(srfTriangles_t *srf)
 			texCoords[2] = dv->lightmap[0];
 			texCoords[3] = dv->lightmap[1];
 
-			Com_Memcpy(color, dv->color, 4);
+			*(int *)color = *(int *)dv->color;
 		}
 	}
 
@@ -1059,25 +1059,12 @@ static void LerpMeshVertexes_scalar(md3Surface_t *surf, float backlerp)
 		     newXyz += 4, newNormals += 4,
 		     outXyz += 4, outNormal += 4)
 		{
-#ifdef __EMSCRIPTEN__
-			short xyz[3];
-			short nlat;
-
-			Com_Memcpy(xyz, newXyz, sizeof(xyz));
-			Com_Memcpy(&nlat, newNormals, sizeof(nlat));
-			outXyz[0] = xyz[0] * newXyzScale;
-			outXyz[1] = xyz[1] * newXyzScale;
-			outXyz[2] = xyz[2] * newXyzScale;
-			lat       = ((unsigned)nlat >> 8) & 0xff;
-			lng       = (unsigned)nlat & 0xff;
-#else
 			outXyz[0] = newXyz[0] * newXyzScale;
 			outXyz[1] = newXyz[1] * newXyzScale;
 			outXyz[2] = newXyz[2] * newXyzScale;
 
 			lat  = (newNormals[0] >> 8) & 0xff;
 			lng  = (newNormals[0] & 0xff);
-#endif
 			lat *= (FUNCTABLE_SIZE / 256);
 			lng *= (FUNCTABLE_SIZE / 256);
 
@@ -1106,19 +1093,12 @@ static void LerpMeshVertexes_scalar(md3Surface_t *surf, float backlerp)
 		     oldXyz += 4, newXyz += 4, oldNormals += 4, newNormals += 4,
 		     outXyz += 4, outNormal += 4)
 		{
-#ifdef __EMSCRIPTEN__
-			short oxyz[3], nxyz[3];
+			//vec3_t uncompressedOldNormal, uncompressedNewNormal;
 
-			Com_Memcpy(oxyz, oldXyz, sizeof(oxyz));
-			Com_Memcpy(nxyz, newXyz, sizeof(nxyz));
-			outXyz[0] = oxyz[0] * oldXyzScale + nxyz[0] * newXyzScale;
-			outXyz[1] = oxyz[1] * oldXyzScale + nxyz[1] * newXyzScale;
-			outXyz[2] = oxyz[2] * oldXyzScale + nxyz[2] * newXyzScale;
-#else
+			// interpolate the xyz
 			outXyz[0] = oldXyz[0] * oldXyzScale + newXyz[0] * newXyzScale;
 			outXyz[1] = oldXyz[1] * oldXyzScale + newXyz[1] * newXyzScale;
 			outXyz[2] = oldXyz[2] * oldXyzScale + newXyz[2] * newXyzScale;
-#endif
 
 			// interpolate lat/long instead
 #if 0
@@ -1211,13 +1191,6 @@ void RB_SurfaceMesh(md3Surface_t *surface)
 		backlerp = backEnd.currentEntity->e.backlerp;
 	}
 
-	if (surface->numVerts <= 0 || surface->numTriangles <= 0
-	    || surface->numVerts >= SHADER_MAX_VERTEXES
-	    || surface->numTriangles >= (SHADER_MAX_INDEXES / 3))
-	{
-		return;
-	}
-
 	RB_CHECKOVERFLOW(surface->numVerts, surface->numTriangles * 3);
 
 	LerpMeshVertexes(surface, backlerp);
@@ -1228,14 +1201,7 @@ void RB_SurfaceMesh(md3Surface_t *surface)
 	Doug      = tess.numVertexes;
 	for (j = 0 ; j < indexes ; j++)
 	{
-#ifdef __EMSCRIPTEN__
-		int tri;
-
-		Com_Memcpy(&tri, (const byte *)surface + surface->ofsTriangles + (unsigned)j * sizeof(int), sizeof(tri));
-		tess.indexes[Bob + j] = Doug + tri;
-#else
 		tess.indexes[Bob + j] = Doug + triangles[j];
-#endif
 	}
 	tess.numIndexes += indexes;
 
@@ -1508,31 +1474,6 @@ void RB_SurfaceFace(srfSurfaceFace_t *surf)
 	int      Bob;
 	int      numPoints;
 	int      dlightBits;
-
-#ifdef __EMSCRIPTEN__
-	/* Same as stock, but copy colors with memcpy — unaligned i32 traps on wasm. */
-	RB_CHECKOVERFLOW(surf->numPoints, surf->numIndices);
-	dlightBits       = surf->dlightBits;
-	tess.dlightBits |= dlightBits;
-	indices = (unsigned *)(((char *)surf) + surf->ofsIndices);
-	Bob     = tess.numVertexes;
-	for (i = 0; i < surf->numIndices; i++)
-	{
-		tess.indexes[tess.numIndexes + i] = indices[i] + (unsigned)Bob;
-	}
-	tess.numIndexes += surf->numIndices;
-	for (i = 0, v = surf->points[0], ndx = tess.numVertexes; i < surf->numPoints; i++, v += VERTEXSIZE, ndx++)
-	{
-		VectorCopy(v, tess.xyz[ndx]);
-		tess.texCoords[ndx][0][0] = v[3];
-		tess.texCoords[ndx][0][1] = v[4];
-		tess.texCoords[ndx][1][0] = v[5];
-		tess.texCoords[ndx][1][1] = v[6];
-		Com_Memcpy(&tess.vertexColors[ndx], &v[7], 4);
-	}
-	tess.numVertexes += surf->numPoints;
-	return;
-#endif
 
 	RB_CHECKOVERFLOW(surf->numPoints, surf->numIndices);
 
@@ -1951,7 +1892,7 @@ void RB_SurfacePolyBuffer(srfPolyBuffer_t *surf)
 		VectorCopy(surf->pPolyBuffer->xyz[i], tess.xyz[numv]);
 		tess.texCoords[numv][0][0]       = surf->pPolyBuffer->st[i][0];
 		tess.texCoords[numv][0][1]       = surf->pPolyBuffer->st[i][1];
-		Com_Memcpy(&tess.vertexColors[numv], surf->pPolyBuffer->color[i], 4);
+		*(int *)&tess.vertexColors[numv] = *(int *)surf->pPolyBuffer->color[i];
 
 		numv++;
 	}
@@ -1982,7 +1923,7 @@ void RB_SurfaceDecal(srfDecal_t *srf)
 		VectorCopy(srf->verts[i].xyz, tess.xyz[numv]);
 		tess.texCoords[numv][0][0]        = srf->verts[i].st[0];
 		tess.texCoords[numv][0][1]        = srf->verts[i].st[1];
-		Com_Memcpy(&tess.vertexColors[numv], srf->verts[i].modulate, 4);
+		*(int *) &tess.vertexColors[numv] = *(int *) srf->verts[i].modulate;
 		numv++;
 	}
 

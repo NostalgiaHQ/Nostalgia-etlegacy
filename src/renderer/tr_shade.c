@@ -39,14 +39,6 @@
 #if idppc_altivec && !defined(__APPLE__)
 #include <altivec.h>
 #endif
-#ifdef __EMSCRIPTEN__
-/* WebGL has no compiled-vertex-array extension; skip the EXT entry points. */
-#define ETJS_LOCK_ARRAYS()
-#define ETJS_UNLOCK_ARRAYS()
-#else
-#define ETJS_LOCK_ARRAYS() do { if (glLockArraysEXT) { glLockArraysEXT(0, input->numVertexes); } } while (0)
-#define ETJS_UNLOCK_ARRAYS() do { if (glUnlockArraysEXT) { glUnlockArraysEXT(); } } while (0)
-#endif
 
 /**
  * @brief Optionally performs our own glDrawElements that looks for strip conditions
@@ -58,15 +50,7 @@
  */
 static void R_DrawElements(int numIndexes, const glIndex_t *indexes)
 {
-#ifdef __EMSCRIPTEN__
-	R_ES2_DrawTess(numIndexes, indexes);
-#else
-	if (numIndexes < 3)
-	{
-		return;
-	}
 	glDrawElements(GL_TRIANGLES, numIndexes, GL_INDEX_TYPE, indexes);
-#endif
 }
 
 /*
@@ -75,9 +59,8 @@ SURFACE SHADERS
 =============================================================
 */
 
-shaderCommands_t tess __attribute__((aligned(16)));
+shaderCommands_t tess;
 static qboolean  setArraysOnce;
-void RB_StageIteratorGeneric(void);
 
 /**
  * @brief R_BindAnimatedImage
@@ -222,11 +205,19 @@ static void DrawTris(shaderCommands_t *input)
 
 	glVertexPointer(3, GL_FLOAT, 16, input->xyz);   // padded for SIMD
 
-	ETJS_LOCK_ARRAYS();
+	if (glLockArraysEXT)
+	{
+		glLockArraysEXT(0, input->numVertexes);
+		Ren_LogComment("glLockArraysEXT\n");
+	}
 
 	R_DrawElements(input->numIndexes, input->indexes);
 
-	ETJS_UNLOCK_ARRAYS();
+	if (glUnlockArraysEXT)
+	{
+		glUnlockArraysEXT();
+		Ren_LogComment("glUnlockArraysEXT\n");
+	}
 	glDepthRange(0, 1);
 	glDisable(GL_POLYGON_OFFSET_LINE);
 }
@@ -323,20 +314,6 @@ void RB_BeginSurface(shader_t *shader, int fogNum)
 	tess.xstages                  = state->stages;
 	tess.numPasses                = state->numUnfoggedPasses;
 	tess.currentStageIteratorFunc = state->optimalStageIteratorFunc;
-#ifdef __EMSCRIPTEN__
-	/* Sky surfaces must reach RB_StageIteratorSky so their visible polygons
-	 * are projected into the stock cloud mesh. The browser GLES submitter can
-	 * render that generated tessellation; forcing the generic iterator here
-	 * skipped the projection and left only the blue clear colour. */
-	if (!state->isSky)
-	{
-		tess.currentStageIteratorFunc = RB_StageIteratorGeneric;
-	}
-	if (tess.numPasses < 1)
-	{
-		tess.numPasses = 1;
-	}
-#endif
 
 	tess.shaderTime = backEnd.refdef.floatTime - tess.shader->timeOffset;
 	if (tess.shader->clampTime != 0.0 && tess.shaderTime >= tess.shader->clampTime)
@@ -986,7 +963,7 @@ static void ComputeColors(shaderStage_t *pStage)
 
 		for (i = 0; i < tess.numVertexes; i++)
 		{
-			Com_Memcpy(tess.svars.colors[i], pStage->constantColor, 4);
+			*(int *)tess.svars.colors[i] = *(int *)pStage->constantColor;
 		}
 	}
 	break;
@@ -1381,9 +1358,6 @@ extern void R_Fog(glfog_t *curfog);
  */
 void SetIteratorFog(void)
 {
-#ifdef __EMSCRIPTEN__
-	return;
-#endif
 	// changed for problem when you start the game with r_fastsky set to '1'
 	//  if(r_fastsky->integer || backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) {
 	if (backEnd.refdef.rdflags & RDF_NOWORLDMODEL)
@@ -1455,143 +1429,6 @@ static qboolean DebugShaderSurfaceFlags(shaderCommands_t *input)
 	return qfalse;
 }
 
-#ifdef __EMSCRIPTEN__
-static void ETJS_FillUvFromTess(int slot, qboolean lightmap)
-{
-	int i;
-
-	for (i = 0; i < tess.numVertexes; i++)
-	{
-		if (lightmap)
-		{
-			tess.svars.texcoords[slot][i][0] = tess.texCoords[i][1][0];
-			tess.svars.texcoords[slot][i][1] = tess.texCoords[i][1][1];
-		}
-		else
-		{
-			tess.svars.texcoords[slot][i][0] = tess.texCoords[i][0][0];
-			tess.svars.texcoords[slot][i][1] = tess.texCoords[i][0][1];
-		}
-	}
-}
-
-static qboolean ETJS_IsModulateBits(unsigned bits)
-{
-	bits &= (GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS);
-	return (bits == (GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO))
-	       || (bits == (GLS_SRCBLEND_ZERO | GLS_DSTBLEND_SRC_COLOR));
-}
-
-/**
- * @return stages consumed (1 collapsed multitexture, 2 sequential lightmap+modulate), else 0
- */
-static int ETJS_TryLightmap(shaderCommands_t *input, int stage)
-{
-	shaderStage_t   *pStage = tess.xstages[stage];
-	shaderStage_t   *next   = (stage + 1 < MAX_SHADER_STAGES) ? tess.xstages[stage + 1] : NULL;
-	textureBundle_t *diff;
-	textureBundle_t *lm;
-	int             addNotModulate = 0;
-	unsigned        opaqueBits;
-
-	if (!pStage || !pStage->bundle[0].image[0])
-	{
-		return 0;
-	}
-
-	opaqueBits = (pStage->stateBits & ~(GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS)) | GLS_DEPTHMASK_TRUE;
-
-	/* Dual-tex program is only for a real light map + diffuse pair. */
-	if (pStage->bundle[1].image[0]
-	    && (pStage->bundle[0].isLightmap || pStage->bundle[1].isLightmap))
-	{
-		if (pStage->bundle[0].isLightmap && !pStage->bundle[1].isLightmap)
-		{
-			lm   = &pStage->bundle[0];
-			diff = &pStage->bundle[1];
-		}
-		else
-		{
-			diff = &pStage->bundle[0];
-			lm   = &pStage->bundle[1];
-		}
-
-		ETJS_FillUvFromTess(0, qfalse);
-		if (lm->isLightmap || lm->tcGen == TCGEN_LIGHTMAP)
-		{
-			ETJS_FillUvFromTess(1, qtrue);
-		}
-		/* else ComputeTexCoords already filled slot 1 (detail / env) */
-
-		if (tess.shader && tess.shader->multitextureEnv == GL_ADD)
-		{
-			addNotModulate = 1;
-		}
-
-		if (r_lightMap->integer && lm->isLightmap)
-		{
-			ETJS_FillUvFromTess(0, qtrue);
-			GL_SelectTexture(0);
-			R_BindAnimatedImage(lm);
-			GL_State(opaqueBits);
-			R_DrawElements(input->numIndexes, input->indexes);
-			return 1;
-		}
-
-		GL_State(opaqueBits);
-		GL_SelectTexture(0);
-		R_BindAnimatedImage(diff);
-		GL_SelectTexture(1);
-		R_BindAnimatedImage(lm);
-		GL_SelectTexture(0);
-		R_ES2_DrawTessLightmap(input->numIndexes, input->indexes, addNotModulate);
-		return 1;
-	}
-
-	/* Two passes may only become one if the first is opaque. Blended ground (rock, then sand by
-	 * vertex alpha, then the light map) must keep its blend: the light map lights both layers. */
-	if (!(pStage->stateBits & (GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS))
-	    && next && next->bundle[0].image[0] && ETJS_IsModulateBits(next->stateBits)
-	    && (pStage->bundle[0].isLightmap || next->bundle[0].isLightmap))
-	{
-		if (pStage->bundle[0].isLightmap)
-		{
-			lm   = &pStage->bundle[0];
-			diff = &next->bundle[0];
-		}
-		else
-		{
-			diff = &pStage->bundle[0];
-			lm   = &next->bundle[0];
-		}
-
-		ETJS_FillUvFromTess(0, qfalse);
-		ETJS_FillUvFromTess(1, qtrue);
-
-		if (r_lightMap->integer)
-		{
-			ETJS_FillUvFromTess(0, qtrue);
-			GL_SelectTexture(0);
-			R_BindAnimatedImage(lm);
-			GL_State(opaqueBits);
-			R_DrawElements(input->numIndexes, input->indexes);
-			return 2;
-		}
-
-		GL_State(opaqueBits);
-		GL_SelectTexture(0);
-		R_BindAnimatedImage(diff);
-		GL_SelectTexture(1);
-		R_BindAnimatedImage(lm);
-		GL_SelectTexture(0);
-		R_ES2_DrawTessLightmap(input->numIndexes, input->indexes, 0);
-		return 2;
-	}
-
-	return 0;
-}
-#endif
-
 /**
  * @brief RB_IterateStagesGeneric
  * @param[in] input
@@ -1604,9 +1441,6 @@ static void RB_IterateStagesGeneric(shaderCommands_t *input)
 	for (stage = 0; stage < MAX_SHADER_STAGES; stage++)
 	{
 		qboolean skipRemainingStages = qfalse;
-#ifdef __EMSCRIPTEN__
-		int lightmapUsed;
-#endif
 
 		pStage = tess.xstages[stage];
 
@@ -1620,66 +1454,25 @@ static void RB_IterateStagesGeneric(shaderCommands_t *input)
 
 		skipRemainingStages = DebugShaderSurfaceFlags(input);
 
-#ifndef __EMSCRIPTEN__
 		if (!setArraysOnce)
 		{
 			glEnableClientState(GL_COLOR_ARRAY);
 			glColorPointer(4, GL_UNSIGNED_BYTE, 0, input->svars.colors);
 		}
-#endif
-
-#ifdef __EMSCRIPTEN__
-		lightmapUsed = ETJS_TryLightmap(input, stage);
-		if (lightmapUsed > 0)
-		{
-			if (r_lightMap->integer && (pStage->bundle[0].isLightmap || pStage->bundle[1].isLightmap
-			                            || (tess.xstages[stage + 1] && tess.xstages[stage + 1]->bundle[0].isLightmap)))
-			{
-				break;
-			}
-			stage += lightmapUsed - 1;
-			if (skipRemainingStages)
-			{
-				break;
-			}
-			continue;
-		}
-#endif
 
 		// do multitexture
 		if (pStage->bundle[1].image[0] != 0)
 		{
-#ifdef __EMSCRIPTEN__
-			/* Fallback: two-pass modulate if the dedicated lightmap path did not fire. */
-			R_BindAnimatedImage(&pStage->bundle[0]);
-			GL_State(pStage->stateBits);
-			R_DrawElements(input->numIndexes, input->indexes);
-			{
-				int v;
-
-				for (v = 0; v < input->numVertexes; v++)
-				{
-					input->svars.texcoords[0][v][0] = input->svars.texcoords[1][v][0];
-					input->svars.texcoords[0][v][1] = input->svars.texcoords[1][v][1];
-				}
-			}
-			R_BindAnimatedImage(&pStage->bundle[1]);
-			GL_State(GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO | GLS_DEPTHFUNC_EQUAL);
-			R_DrawElements(input->numIndexes, input->indexes);
-#else
 			DrawMultitextured(input, stage);
-#endif
 		}
 		else
 		{
 			int fadeStart;
 
-#ifndef __EMSCRIPTEN__
 			if (!setArraysOnce)
 			{
 				glTexCoordPointer(2, GL_FLOAT, 0, input->svars.texcoords[0]);
 			}
-#endif
 
 			// set state
 			R_BindAnimatedImage(&pStage->bundle[0]);
@@ -1777,13 +1570,7 @@ void RB_StageIteratorGeneric(void)
 	shaderCommands_t *input  = &tess;
 	shader_t         *shader = input->shader;
 
-#ifndef __EMSCRIPTEN__
 	RB_DeformTessGeometry();
-#endif
-#ifdef __EMSCRIPTEN__
-	tess.numPasses  = 1;
-	tess.dlightBits = 0;
-#endif
 
 	Ren_LogComment("--- RB_StageIteratorGeneric( %s ) ---\n", tess.shader->name);
 
@@ -1807,27 +1594,27 @@ void RB_StageIteratorGeneric(void)
 	if (tess.numPasses > 1 || shader->multitextureEnv)
 	{
 		setArraysOnce = qfalse;
-#ifndef __EMSCRIPTEN__
 		glDisableClientState(GL_COLOR_ARRAY);
 		glDisableClientState(GL_TEXTURE_COORD_ARRAY);
-#endif
 	}
 	else
 	{
 		setArraysOnce = qtrue;
-#ifndef __EMSCRIPTEN__
+
 		glEnableClientState(GL_COLOR_ARRAY);
 		glColorPointer(4, GL_UNSIGNED_BYTE, 0, tess.svars.colors);
 
 		glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 		glTexCoordPointer(2, GL_FLOAT, 0, tess.svars.texcoords[0]);
-#endif
 	}
 
-#ifndef __EMSCRIPTEN__
 	// lock XYZ
 	glVertexPointer(3, GL_FLOAT, 16, input->xyz);   // padded for SIMD
-	ETJS_LOCK_ARRAYS();
+	if (glLockArraysEXT)
+	{
+		glLockArraysEXT(0, input->numVertexes);
+		Ren_LogComment("glLockArraysEXT\n");
+	}
 
 	// enable color and texcoord arrays after the lock if necessary
 	if (!setArraysOnce)
@@ -1835,12 +1622,10 @@ void RB_StageIteratorGeneric(void)
 		glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 		glEnableClientState(GL_COLOR_ARRAY);
 	}
-#endif
 
 	// call shader function
 	RB_IterateStagesGeneric(input);
 
-#ifndef __EMSCRIPTEN__
 	// now do any dynamic lighting needed
 	//tess.dlightBits = 255;  // HACK!
 	//if( tess.dlightBits && tess.shader->sort <= SS_OPAQUE &&
@@ -1862,10 +1647,13 @@ void RB_StageIteratorGeneric(void)
 	{
 		RB_FogPass();
 	}
-#endif
 
 	// unlock arrays
-	ETJS_UNLOCK_ARRAYS();
+	if (glUnlockArraysEXT)
+	{
+		glUnlockArraysEXT();
+		Ren_LogComment("glUnlockArraysEXT\n");
+	}
 
 	// reset polygon offset
 	if (shader->polygonOffset)
@@ -1906,7 +1694,11 @@ void RB_StageIteratorVertexLitTexture(void)
 	glTexCoordPointer(2, GL_FLOAT, 16, tess.texCoords[0][0]);
 	glVertexPointer(3, GL_FLOAT, 16, input->xyz);
 
-	ETJS_LOCK_ARRAYS();
+	if (glLockArraysEXT)
+	{
+		glLockArraysEXT(0, input->numVertexes);
+		Ren_LogComment("glLockArraysEXT\n");
+	}
 
 	// call special shade routine
 	R_BindAnimatedImage(&tess.xstages[0]->bundle[0]);
@@ -1935,7 +1727,11 @@ void RB_StageIteratorVertexLitTexture(void)
 	}
 
 	// unlock arrays
-	ETJS_UNLOCK_ARRAYS();
+	if (glUnlockArraysEXT)
+	{
+		glUnlockArraysEXT();
+		Ren_LogComment("glUnlockArraysEXT\n");
+	}
 }
 
 //define    REPLACE_MODE
@@ -2010,7 +1806,11 @@ void RB_StageIteratorLightmappedMultitexture(void)
 	glTexCoordPointer(2, GL_FLOAT, 16, tess.texCoords[0][1]);
 
 	// lock arrays
-	ETJS_LOCK_ARRAYS();
+	if (glLockArraysEXT)
+	{
+		glLockArraysEXT(0, input->numVertexes);
+		Ren_LogComment("glLockArraysEXT\n");
+	}
 
 	R_DrawElements(input->numIndexes, input->indexes);
 
@@ -2046,7 +1846,11 @@ void RB_StageIteratorLightmappedMultitexture(void)
 	}
 
 	// unlock arrays
-	ETJS_UNLOCK_ARRAYS();
+	if (glUnlockArraysEXT)
+	{
+		glUnlockArraysEXT();
+		Ren_LogComment("glUnlockArraysEXT\n");
+	}
 }
 
 /**
@@ -2091,7 +1895,6 @@ void RB_EndSurface(void)
 	// call off to shader specific tess end function
 	tess.currentStageIteratorFunc();
 
-#ifndef __EMSCRIPTEN__
 	// draw debugging stuff
 	if (r_showTris->integer)
 	{
@@ -2101,7 +1904,6 @@ void RB_EndSurface(void)
 	{
 		DrawNormals(input);
 	}
-#endif
 
 	// clear shader so we can tell we don't have any unclosed surfaces
 	tess.numIndexes  = 0;

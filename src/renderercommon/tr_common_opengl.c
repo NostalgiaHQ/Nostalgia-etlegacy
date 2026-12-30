@@ -469,18 +469,7 @@ static void GLimp_InitExtensions(void)
 
 	// GL_ARB_multitexture
 	glConfig.maxActiveTextures = 1;
-#if defined(__EMSCRIPTEN__)
-	{
-		GLint glint = 0;
-		glGetIntegerv(GL_MAX_TEXTURE_UNITS_ARB, &glint);
-		if (glint < 2)
-		{
-			glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &glint);
-		}
-		glConfig.maxActiveTextures = (glint > 1) ? (int)glint : 8;
-		Com_Printf("...using GL_ARB_multitexture (%i texture units, emscripten)\n", glConfig.maxActiveTextures);
-	}
-#elif defined(FEATURE_RENDERER_GLES)
+#ifdef FEATURE_RENDERER_GLES
 	GLint glint = 0;
 	glGetIntegerv(GL_MAX_TEXTURE_UNITS, &glint);
 	glConfig.maxActiveTextures = (int)glint;
@@ -556,11 +545,7 @@ int RE_InitOpenGlSubsystems(void)
 
 	// ignore GLEW_ERROR_NO_GLX_DISPLAY for now due to GLEW upstream issue
 	// see https://github.com/nigels-com/glew/issues/172
-#ifdef GLEW_ERROR_NO_GLX_DISPLAY
 	if (GLEW_OK != glewResult && glewResult != GLEW_ERROR_NO_GLX_DISPLAY)
-#else
-	if (GLEW_OK != glewResult)
-#endif
 	{
 		// glewInit failed, something is seriously wrong
 		Ren_Fatal("GLW_StartOpenGL() - could not load OpenGL subsystem: %s", glewGetErrorString(glewResult));

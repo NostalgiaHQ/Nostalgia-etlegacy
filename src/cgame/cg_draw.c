@@ -4133,12 +4133,6 @@ static void CG_DrawEnvironmentalAwareness()
 	snapshot_t *snap;
 	int        i;
 
-#ifdef __EMSCRIPTEN__
-	/* Stock ET does not paint floating objective icons and distances over the
-	 * 3D view. Keep objectives on the compass/command map instead. */
-	return;
-#endif
-
 	if (!cg_drawEnvAwareness.integer)
 	{
 		return;
@@ -4807,25 +4801,14 @@ void CG_DrawActive()
 	}
 
 	// clear around the rendered view if sized down
-#ifndef __EMSCRIPTEN__
 	CG_TileClear();
-#endif
 
 	cg.refdef_current->glfog.registered = qfalse;    // make sure it doesn't use fog from another scene
 
-	/* Static map models include fixtures such as the street and wall lamps.
-	 * They use the normal refEntity path now supported by the WebGL renderer,
-	 * so suppressing this entire pass leaves real map geometry missing. Client
-	 * coronas supply the visible bulbs/glow for those fixtures. */
-#ifndef __EMSCRIPTEN__
 	CG_ShakeCamera();
-#endif
+	CG_PB_RenderPolyBuffers();
 	CG_DrawMiscGamemodels();
 	CG_DrawClientCoronas();
-	/* Flame sprites are batched in cgame polybuffers. The browser used to
-	 * suppress the entire batch with other expensive native-only effects,
-	 * which made a working flamethrower completely invisible. */
-	CG_PB_RenderPolyBuffers();
 
 	if (!(cg.limboEndCinematicTime > cg.time && cg.showGameView))
 	{

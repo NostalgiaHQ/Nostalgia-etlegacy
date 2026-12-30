@@ -482,9 +482,6 @@ void RB_RenderFlares(void)
 	flare_t  *f;
 	flare_t  **prev;
 	qboolean draw;
-#ifdef __EMSCRIPTEN__
-	qboolean oldProjection2D;
-#endif
 
 	if (!r_flares->integer)
 	{
@@ -542,13 +539,6 @@ void RB_RenderFlares(void)
 		glDisable(GL_CLIP_PLANE0);
 	}
 
-#ifdef __EMSCRIPTEN__
-	/* WebGL has no fixed-function matrix stack. The ES2 tessellator consumes
-	 * this explicit bottom-left ortho while the flare quads are submitted. */
-	oldProjection2D       = backEnd.projection2D;
-	backEnd.projection2D = qtrue;
-	R_ES2_SetFlare2D();
-#else
 	glPushMatrix();
 	glLoadIdentity();
 	glMatrixMode(GL_PROJECTION);
@@ -557,7 +547,6 @@ void RB_RenderFlares(void)
 	glOrtho(backEnd.viewParms.viewportX, backEnd.viewParms.viewportX + backEnd.viewParms.viewportWidth,
 	        backEnd.viewParms.viewportY, backEnd.viewParms.viewportY + backEnd.viewParms.viewportHeight,
 	        -99999, 99999);
-#endif
 
 	for (f = r_activeFlares ; f ; f = f->next)
 	{
@@ -567,11 +556,7 @@ void RB_RenderFlares(void)
 		}
 	}
 
-#ifdef __EMSCRIPTEN__
-	backEnd.projection2D = oldProjection2D;
-#else
 	glPopMatrix();
 	glMatrixMode(GL_MODELVIEW);
 	glPopMatrix();
-#endif
 }

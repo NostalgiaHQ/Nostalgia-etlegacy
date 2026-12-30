@@ -1807,14 +1807,7 @@ void RB_MDM_SurfaceAnim(mdmSurface_t *surface)
 	{
 		for (j = 0; j < indexes; j++)
 		{
-#ifdef __EMSCRIPTEN__
-			int tri;
-
-			Com_Memcpy(&tri, (const byte *)surface + surface->ofsTriangles + (unsigned)j * sizeof(int), sizeof(tri));
-			pIndexes[j] = tri + baseVertex;
-#else
 			pIndexes[j] = triangles[j] + baseVertex;
-#endif
 		}
 		tess.numIndexes += indexes;
 	}

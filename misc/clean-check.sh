@@ -1,6 +1,7 @@
 #!/bin/sh
 # The browser port this fork started from holds an aimbot, a wallhack and faster "Arcade" rules. None of it may come in.
 # Looks in the source, and in the built files named as arguments (full paths): misc/clean-check.sh [/path/etjs.wasm ...]
+export LC_ALL=C # plain bytes: many times faster than the locale's own matching
 words='rshook|icebot|ethook|aimbot|aimpoint|eth32|etjs_target|aimworld|addyaw|addpitch|multikill|doublejump|etjs_arcade'
 cd "$(dirname "$0")/.." || exit 2
 found=$(grep -rniE "$words" src cmake etmain web CMakeLists.txt)

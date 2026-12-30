@@ -40,9 +40,7 @@ set(BUNDLED_PNG OFF CACHE BOOL "" FORCE)
 set(BUNDLED_SQLITE3 OFF CACHE BOOL "" FORCE)
 set(BUNDLED_CJSON OFF CACHE BOOL "" FORCE)
 
-# rendererGLES is GLES1 FFP (matrix stack + missing eglport.c) and cannot
-# drop LEGACY_GL_EMULATION. Keep renderer1 and submit through the GLES2
-# tessellator (FULL_ES2, no LEGACY_GL_EMULATION).
+# The classic renderer, unchanged: web/gl_fixed.c gives it the desktop OpenGL it draws with.
 set(FEATURE_RENDERER1 ON CACHE BOOL "" FORCE)
 set(FEATURE_RENDERER2 OFF CACHE BOOL "" FORCE)
 set(FEATURE_RENDERER_GLES OFF CACHE BOOL "" FORCE)
@@ -84,7 +82,6 @@ set(ETJS_LINK_FLAGS
 	"-sUSE_SDL=2"
 	"-sUSE_ZLIB=1"
 	"-sUSE_LIBJPEG=1"
-	"-sFULL_ES2=1"
 	"-sGL_UNSAFE_OPTS=0"
 	"-sMAX_WEBGL_VERSION=2"
 	"-sMIN_WEBGL_VERSION=2"
@@ -106,10 +103,8 @@ set(ETJS_LINK_FLAGS
 	"-sSOCKET_DEBUG=0"
 	"-lwebsocket.js"
 	"-lidbfs.js"
-	"-lGLEW"
 	"-lGL"
-	"--js-library" "${CMAKE_SOURCE_DIR}/web/gl_arb.js"
-	"-sERROR_ON_UNDEFINED_SYMBOLS=0"
+	"-sERROR_ON_UNDEFINED_SYMBOLS=1"
 	"-sDISABLE_EXCEPTION_CATCHING=1"
 	"-sNO_EXIT_RUNTIME=1"
 	"-sALLOW_UNIMPLEMENTED_SYSCALLS=1"
@@ -139,9 +134,9 @@ add_library(etjs_minizip STATIC
 target_include_directories(etjs_minizip PUBLIC "${ETJS_MINIZIP_DIR}")
 target_compile_definitions(etjs_minizip PUBLIC BUNDLED_MINIZIP=1 NOUNCRYPT=1 USE_FILE32API=1)
 
-# GLEW stub so renderer1 can compile against WebGL/legacy GL
+# The fixed OpenGL functions the classic renderer draws with, on WebGL 2
 set(ETJS_WEBPORT "${CMAKE_SOURCE_DIR}/web")
-add_library(etjs_glew STATIC "${ETJS_WEBPORT}/glew_stub.c")
+add_library(etjs_glew STATIC "${ETJS_WEBPORT}/gl_fixed.c")
 target_include_directories(etjs_glew PUBLIC "${ETJS_WEBPORT}/include")
 target_compile_definitions(etjs_glew PUBLIC GLEW_STATIC=1)
 target_compile_options(etjs_glew PRIVATE -fvisibility=default)

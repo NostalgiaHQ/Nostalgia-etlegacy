@@ -157,12 +157,8 @@ void R_FogOn(void)
 		return;
 	}
 
-#ifdef __EMSCRIPTEN__
-	return;
-#else
 	glEnable(GL_FOG);
 	fogIsOn = qtrue;
-#endif
 }
 
 /**
@@ -1601,14 +1597,6 @@ static void R_SortDrawSurfs(drawSurf_t *drawSurfs, int numDrawSurfs)
 
 	// check for any pass through drawing, which
 	// may cause another view to be rendered first
-#ifdef __EMSCRIPTEN__
-	(void)shader;
-	(void)fogNum;
-	(void)entityNum;
-	(void)frontFace;
-	(void)dlighted;
-	(void)i;
-#else
 	for (i = 0 ; i < numDrawSurfs ; i++)
 	{
 		R_DecomposeSort((drawSurfs + i)->sort, &entityNum, &shader, &fogNum, &frontFace, &dlighted);
@@ -1635,7 +1623,6 @@ static void R_SortDrawSurfs(drawSurf_t *drawSurfs, int numDrawSurfs)
 			break;      // only one mirror view at a time
 		}
 	}
-#endif
 
 	R_AddDrawSurfCmd(drawSurfs, numDrawSurfs);
 }
@@ -1647,10 +1634,6 @@ static void R_AddEntitySurfaces(void)
 {
 	trRefEntity_t *ent;
 	shader_t      *shader;
-#ifdef __EMSCRIPTEN__
-	int firstEntSurf = tr.refdef.numDrawSurfs;
-	static int entLog;
-#endif
 
 	if (!r_drawEntities->integer)
 	{
@@ -1742,16 +1725,6 @@ static void R_AddEntitySurfaces(void)
 			Ren_Drop("R_AddEntitySurfaces: Bad reType");
 		}
 	}
-#ifdef __EMSCRIPTEN__
-	if (entLog < 16)
-	{
-		ri.Printf(PRINT_ALL, "R_AddEntitySurfaces ents=%d added=%d total=%d\n",
-		          tr.refdef.num_entities,
-		          tr.refdef.numDrawSurfs - firstEntSurf,
-		          tr.refdef.numDrawSurfs);
-		entLog++;
-	}
-#endif
 }
 
 /**
@@ -1896,9 +1869,6 @@ void R_RenderView(viewParms_t *parms)
 	}
 
 	// purge media that were left over from the last level
-#ifdef __EMSCRIPTEN__
-	/* Purging textures mid-frame PAGECRASHes WebGL. */
-#else
 	if (r_cache->integer)
 	{
 		extern void R_PurgeBackupImages(int purgeCount);
@@ -1913,7 +1883,6 @@ void R_RenderView(viewParms_t *parms)
 			lastTime = tr.refdef.time;
 		}
 	}
-#endif
 
 	tr.viewCount++;
 
@@ -1929,14 +1898,11 @@ void R_RenderView(viewParms_t *parms)
 	R_RotateForViewer();
 
 	R_GenerateDrawSurfs();
+
 	R_SortDrawSurfs(tr.refdef.drawSurfs + firstDrawSurf, tr.refdef.numDrawSurfs - firstDrawSurf);
 
-#ifdef __EMSCRIPTEN__
-	/* Skip debug polygons / desktop-GL fog (glEnable(GL_FOG) is not WebGL). */
-#else
 	// draw main system development information (surface outlines, etc)
 	R_FogOff();
 	R_DebugGraphics();
 	R_FogOn();
-#endif
 }

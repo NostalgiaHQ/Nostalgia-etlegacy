@@ -534,17 +534,6 @@ void RE_RenderScene(const refdef_t *fd)
 		return;
 	}
 	Ren_LogComment("====== RE_RenderScene =====\n");
-#ifdef __EMSCRIPTEN__
-	{
-		static int etjsSceneLog;
-		if (etjsSceneLog < 5)
-		{
-			ri.Printf(PRINT_DEVELOPER, "ETJS RE_RenderScene %d %dx%d rdflags=%d\n",
-			          etjsSceneLog, fd->width, fd->height, fd->rdflags);
-			etjsSceneLog++;
-		}
-	}
-#endif
 
 	if (r_noreFresh->integer)
 	{
@@ -592,11 +581,8 @@ void RE_RenderScene(const refdef_t *fd)
 		areaDiff = 0;
 		for (i = 0; i < MAX_MAP_AREA_BYTES / 4; i++)
 		{
-			int a = 0, b = 0;
-			Com_Memcpy(&a, &tr.refdef.areamask[i * 4], sizeof(a));
-			Com_Memcpy(&b, &fd->areamask[i * 4], sizeof(b));
-			areaDiff |= a ^ b;
-			Com_Memcpy(&tr.refdef.areamask[i * 4], &b, sizeof(b));
+			areaDiff                      |= ((int *)tr.refdef.areamask)[i] ^ ((int *)fd->areamask)[i];
+			((int *)tr.refdef.areamask)[i] = ((int *)fd->areamask)[i];
 		}
 
 		if (areaDiff)

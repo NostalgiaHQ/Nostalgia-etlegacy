@@ -2832,11 +2832,7 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 #endif
 
 		// draw the skyboxportal
-#ifdef __EMSCRIPTEN__
-		/* Extra full-scene sky portal overwhelms WebGL immediate-mode emulation. */
-#else
 		CG_DrawSkyBoxPortal(qtrue);
-#endif
 
 		DEBUGTIME
 
@@ -2865,9 +2861,7 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 			}
 #endif
 			CG_AddPacketEntities();         // after calcViewValues, so predicted player state is correct
-#ifndef __EMSCRIPTEN__
 			CG_AddMarks();
-#endif
 
 			DEBUGTIME
 
@@ -2908,9 +2902,7 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 
 			DEBUGTIME
 
-		#ifndef __EMSCRIPTEN__
 			CG_AddAtmosphericEffects();
-		#endif
 		}
 
 		if (!cg.showGameView && !cgs.dbShowing)

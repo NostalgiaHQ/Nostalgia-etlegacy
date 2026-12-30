@@ -34,70 +34,6 @@
 
 #include "tr_local.h"
 
-#ifdef __EMSCRIPTEN__
-static GLenum ETJS_UnsizedFormat(GLenum fmt)
-{
-	switch (fmt)
-	{
-	case GL_RGB8:
-	case GL_RGB5:
-	case GL_RGB4:
-		return GL_RGB;
-	case GL_RGBA8:
-	case GL_RGBA4:
-		return GL_RGBA;
-#ifdef GL_LUMINANCE8
-	case GL_LUMINANCE8:
-#endif
-#ifdef GL_LUMINANCE16
-	case GL_LUMINANCE16:
-#endif
-#ifdef GL_LUMINANCE
-	case GL_LUMINANCE:
-		return GL_LUMINANCE;
-#endif
-#ifdef GL_LUMINANCE8_ALPHA8
-	case GL_LUMINANCE8_ALPHA8:
-#endif
-#ifdef GL_LUMINANCE16_ALPHA16
-	case GL_LUMINANCE16_ALPHA16:
-#endif
-#ifdef GL_LUMINANCE_ALPHA
-	case GL_LUMINANCE_ALPHA:
-		return GL_LUMINANCE_ALPHA;
-#endif
-	default:
-		return fmt;
-	}
-}
-
-static void ETJS_TexImage2D(GLenum target, GLint level, GLint internalFormat,
-                            GLsizei width, GLsizei height, GLint border,
-                            GLenum format, GLenum type, const void *pixels)
-{
-	GLenum ifmt = ETJS_UnsizedFormat((GLenum)internalFormat);
-	GLenum fmt  = ETJS_UnsizedFormat(format);
-
-	if (fmt != GL_RGBA && fmt != GL_RGB && fmt != GL_ALPHA
-#ifdef GL_LUMINANCE
-	    && fmt != GL_LUMINANCE
-#endif
-#ifdef GL_LUMINANCE_ALPHA
-	    && fmt != GL_LUMINANCE_ALPHA
-#endif
-	    )
-	{
-		fmt = GL_RGBA;
-	}
-	if (ifmt != fmt)
-	{
-		ifmt = fmt;
-	}
-	glTexImage2D(target, level, (GLint)ifmt, width, height, border, fmt, type, pixels);
-}
-#define glTexImage2D ETJS_TexImage2D
-#endif
-
 static byte          s_intensitytable[256];
 static unsigned char s_gammatable[256];
 
@@ -998,11 +934,7 @@ image_t *R_CreateImage(const char *name, const byte *pic, int width, int height,
 	image->height        = height;
 	image->wrapClampMode = wrapClampMode;
 
-	// lightmaps are always allocated on TMU 1 (FFP multitexture).
-	// WebGL samples whatever unit the ES2 shader binds — keep them on 0.
-#ifdef __EMSCRIPTEN__
-	image->TMU = 0;
-#else
+	// lightmaps are always allocated on TMU 1
 	if (glActiveTextureARB && isLightmap)
 	{
 		image->TMU = 1;
@@ -1011,7 +943,6 @@ image_t *R_CreateImage(const char *name, const byte *pic, int width, int height,
 	{
 		image->TMU = 0;
 	}
-#endif
 
 	if (glActiveTextureARB)
 	{
