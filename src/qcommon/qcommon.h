@@ -950,6 +950,9 @@ const char *FS_ReferencedPakPureChecksums(void);
 // back from clients for pure validation
 
 void FS_ClearPakReferences(int flags);
+#ifdef __EMSCRIPTEN__
+void FS_ReferenceGameCode(void);
+#endif
 // clears referenced booleans on loaded pk3s
 void FS_ClearPureServerPacks(void);
 void FS_PureServerSetReferencedPaks(const char *pakSums, const char *pakNames);

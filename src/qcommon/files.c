@@ -4858,6 +4858,48 @@ const char *FS_ReferencedPakPureChecksums(void)
 	return info;
 }
 
+#ifdef __EMSCRIPTEN__
+/**
+ * @brief Marks the packs that hold the client's game code, as loading it from them would.
+ *
+ * This build has cgame and ui linked in, so it never opens them in a pack, and a server with sv_pure
+ * refuses a client that can't name those packs. The server looks up its own system's file name; which
+ * system that is isn't known here, so any system's library marks the pack. Only packs on the server's
+ * list count, in the server's order.
+ */
+void FS_ReferenceGameCode(void)
+{
+	static const struct { const char *name; int flag; } libs[] = { { "cgame", FS_CGAME_REF }, { "ui", FS_UI_REF } };
+	searchpath_t *search;
+	int          i, l;
+
+	for (l = 0; l < 2; l++)
+	{
+		size_t   n     = strlen(libs[l].name);
+		qboolean found = qfalse;
+
+		for (search = fs_searchpaths; search && !found; search = search->next)
+		{
+			if (!search->pack || !FS_PakIsPure(search->pack))
+			{
+				continue;
+			}
+			for (i = 0; i < search->pack->numfiles && !found; i++)
+			{
+				const char *file = search->pack->buildBuffer[i].name;
+
+				if (!Q_stricmpn(file, libs[l].name, n)
+				    && (!Q_stricmpn(file + n, ".mp.", 4) || !Q_stricmpn(file + n, "_mp_", 4) || !Q_stricmp(file + n, "_mac")))
+				{
+					search->pack->referenced |= libs[l].flag;
+					found                     = qtrue;
+				}
+			}
+		}
+	}
+}
+#endif
+
 /**
  * @brief FS_ClearPakReferences
  * @param[in] flags

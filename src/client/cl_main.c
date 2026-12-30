@@ -1027,6 +1027,9 @@ void CL_SendPureChecksums(void)
 	char       cMsg[MAX_INFO_VALUE];
 
 	// if we are pure we need to send back a command with our referenced pk3 checksums
+#ifdef __EMSCRIPTEN__
+	FS_ReferenceGameCode();
+#endif
 	pChecksums = FS_ReferencedPakPureChecksums();
 
 	Com_sprintf(cMsg, sizeof(cMsg), "cp %d %s", cl.serverId, pChecksums);
