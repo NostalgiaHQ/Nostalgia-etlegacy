@@ -12,40 +12,92 @@
 #ifndef BOTS_NAV_MESH_H
 #define BOTS_NAV_MESH_H
 
+#include "links.h"
 #include "map.h"
 #include "nav.h"
+#include "store.h"
 
 #include "DetourNavMesh.h"
 #include "DetourNavMeshQuery.h"
 
-#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
 #include <thread>
+
+namespace nav
+{
+/// What a piece of the floor, or a way between two, is. Detour knows them by number, up to 63.
+enum Area : unsigned char
+{
+	AREA_NONE, AREA_STAND, AREA_CROUCH, AREA_DOOR, AREA_AXIS, AREA_ALLIES, AREA_SWIM, AREA_DROP, AREA_FALL, AREA_JUMP, AREA_LADDER, AREAS
+};
+
+/// A moving or changing part of the map.
+struct Part
+{
+	bool solid;
+	Vec origin;
+	int door; ///< 0, or who can open it: NAV_DOOR for everyone, NAV_AXIS, NAV_ALLIES
+};
+
+/// A square to work out, and how the map's parts stand for it.
+struct Job
+{
+	int square;
+	uint64_t key;
+	std::shared_ptr<const std::vector<Part> > parts;
+};
+struct Done
+{
+	int square;
+	uint64_t key;
+	Blob data; ///< for Detour; empty when there is nothing to stand on
+};
+} // namespace nav
 
 struct nav_s
 {
-	struct Part
-	{
-		bool solid;
-		nav::Vec origin;
-		int door; ///< 0, or who can open it: NAV_DOOR for everyone, NAV_AXIS, NAV_ALLIES
-	};
-
 	nav::Map map;
-	std::vector<Part> parts;                ///< one for each model of the map; the first is the world
+	uint64_t mapHash = 0;
+	std::vector<nav::Part> parts;           ///< one for each model of the map; the first is the world
 	std::vector<std::vector<int> > nearby;  ///< for each square, the world's solids that touch it
 	std::vector<int> moving;                ///< the solids that belong to other models
-	std::vector<int> waiting;               ///< the squares to work out, last first
-	std::vector<char> isWaiting;
+	std::vector<std::pair<nav::Vec, nav::Vec> > hurts; ///< boxes nobody should walk into
 	int across = 0, along = 0;
 	dtNavMesh *mesh       = nullptr;
 	dtNavMeshQuery *query = nullptr;
-	std::thread thread;
-	std::atomic<bool> ready{ false }, stop{ false };
+	nav::Store store;
+
+	// Only the game's own thread uses these.
+	std::vector<int> waiting;               ///< the squares to look at again
+	std::vector<char> isWaiting;
+	std::vector<uint64_t> wanted;           ///< for each square, the key of what stands in it now
+	int underWay = 0;                       ///< jobs given out and not yet back
+	bool ready   = false;                   ///< every square has been worked out once
 
 	~nav_s();
 	bool start(std::string &why);
 	void change(int model, bool solid, nav::Vec origin);
-	bool work(int square);
+	void startWorkers();
+	/// Hands out the squares that wait, and puts in up to @p most of those that are done. Returns how many are left.
+	int turn(int most);
+
+private:
+	std::vector<std::thread> workers;
+	std::mutex lock; // for the four below
+	std::condition_variable wake;
+	std::deque<nav::Job> jobs;
+	std::vector<nav::Done> done;
+	bool stop = false;
+
+	void touch(const nav::Solid &solid, nav::Vec at);
+	uint64_t keyOf(int square) const;
+	void place(int square, const nav::Blob &data);
+	void labour();
+	nav::Blob work(const nav::Job &job) const;
+	void findLinks(const nav::Job &job, const std::vector<nav::Edge> &edges, std::vector<nav::Link> &out) const;
 };
 
 namespace nav

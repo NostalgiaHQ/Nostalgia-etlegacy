@@ -7,29 +7,67 @@
  */
 /**
  * @file bots.c
- * @brief Adds and removes the bots, keeps the way finder in step with the map, and tells each bot what to do.
+ * @brief Keeps the way finder in step with the map, and gives each bot its turn.
  */
 #include "bots.h"
 
 nav_t *botNav;
 
-static bot_t    bots[MAX_CLIENTS];
+bot_t bots[MAX_CLIENTS];
+
 static nav_t    *building;      // the way finder while it is worked out beside the game
 static int      buildStart, nextCount, nextParts, goalSerial;
 static int      goalChanges = -1;
-static vmCvar_t botsCount, botsTeam, botsGoal, botsReport;
+static vmCvar_t botsGoal, botsReport, botsPeace;
 
-static const char *names[] = { "Archer", "Birch", "Cole", "Dorn", "Ember", "Falk", "Gale", "Hawk", "Iver", "Juno", "Kestrel", "Lark", "Moss", "Nash", "Orrin", "Pike" };
+/// The mesh of this map from an earlier round. It is worked out again when there is none, or the map has changed.
+static void loadSquares(nav_t *nav)
+{
+	fileHandle_t file;
+	const int    size = trap_FS_FOpenFile(va("bots/%s.nav", level.rawmapname), &file, FS_READ);
+	void         *data;
+
+	if (size <= 0)
+	{
+		return;
+	}
+	data = malloc(size);
+	if (data)
+	{
+		trap_FS_Read(data, size, file);
+		Nav_Load(nav, data, size);
+		free(data);
+	}
+	trap_FS_FCloseFile(file);
+}
+
+static void saveSquares(nav_t *nav)
+{
+	fileHandle_t file;
+	size_t       size;
+	void         *data;
+
+	if (!nav || !Nav_Ready(nav) || !Nav_Unsaved(nav))
+	{
+		return;
+	}
+	data = Nav_Save(nav, &size);
+	if (data && trap_FS_FOpenFile(va("bots/%s.nav", level.rawmapname), &file, FS_WRITE) >= 0)
+	{
+		trap_FS_Write(data, (int)size, file);
+		trap_FS_FCloseFile(file);
+	}
+	free(data);
+}
 
 static void loadMap(void)
 {
-	char         map[MAX_QPATH], why[128] = "";
+	char         why[128] = "";
 	fileHandle_t file;
 	void         *data;
 	int          size;
 
-	trap_Cvar_VariableStringBuffer("mapname", map, sizeof(map));
-	size = trap_FS_FOpenFile(va("maps/%s.bsp", map), &file, FS_READ);
+	size = trap_FS_FOpenFile(va("maps/%s.bsp", level.rawmapname), &file, FS_READ);
 	if (size <= 0)
 	{
 		return;
@@ -48,19 +86,21 @@ static void loadMap(void)
 		return;
 	}
 	buildStart = trap_Milliseconds();
+	loadSquares(building);
 	Nav_Start(building);
 }
 
 void Bots_Init(void)
 {
 	Com_Memset(bots, 0, sizeof(bots));
+	Leap_Reset();
 	nextCount = level.time + 1000; // the map opens its starting places in its first moments
 	nextParts = 0;
-	trap_Cvar_Register(&botsCount, "bots_count", "0", CVAR_ARCHIVE);
-	trap_Cvar_Register(&botsTeam, "bots_team", "", 0);
+	Roster_Init();
 	trap_Cvar_Register(&botsGoal, "bots_goal", "", 0);
 	trap_Cvar_Register(&botsReport, "bots_report", "0", 0);
-	if (botsCount.integer > 0)
+	trap_Cvar_Register(&botsPeace, "bots_peace", "0", 0);
+	if (Roster_Wanted() > 0)
 	{
 		loadMap();
 	}
@@ -68,6 +108,7 @@ void Bots_Init(void)
 
 void Bots_Shutdown(void)
 {
+	saveSquares(botNav);
 	Nav_Free(botNav);
 	Nav_Free(building);
 	botNav = building = NULL;
@@ -76,93 +117,14 @@ void Bots_Shutdown(void)
 void Bots_ClientConnected(int clientNum, qboolean isBot)
 {
 	Com_Memset(&bots[clientNum], 0, sizeof(bots[clientNum]));
-	bots[clientNum].ours = isBot;
+	bots[clientNum].ours  = isBot;
+	bots[clientNum].level = 3;
+	bots[clientNum].enemy = -1;
 }
 
 void Bots_ClientGone(int clientNum)
 {
 	bots[clientNum].ours = qfalse;
-}
-
-static qboolean nameTaken(const char *name)
-{
-	int i;
-
-	for (i = 0; i < level.numConnectedClients; i++)
-	{
-		if (!Q_stricmp(level.clients[level.sortedClients[i]].pers.netname, name))
-		{
-			return qtrue;
-		}
-	}
-	return qfalse;
-}
-
-static void addBot(void)
-{
-	char       userinfo[MAX_INFO_STRING] = "";
-	const char *name                     = NULL;
-	const char *reason;
-	gentity_t  *ent;
-	int        i, num = trap_BotAllocateClient(0);
-	qboolean   axis;
-
-	if (num < 0)
-	{
-		return;
-	}
-	for (i = 0; i < ARRAY_LEN(names) && !name; i++)
-	{
-		name = nameTaken(names[i]) ? NULL : names[i];
-	}
-	Info_SetValueForKey(userinfo, "name", name ? name : va("Bot %d", num));
-	Info_SetValueForKey(userinfo, "rate", "25000");
-	Info_SetValueForKey(userinfo, "snaps", "20");
-	Info_SetValueForKey(userinfo, "ip", "bot");
-	trap_SetUserinfo(num, userinfo);
-	reason = ClientConnect(num, qtrue, qtrue);
-	if (reason)
-	{
-		G_Printf("bots: could not add one: %s\n", reason);
-		trap_DropClient(num, "disconnected", 0);
-		return;
-	}
-	Bots_ClientConnected(num, qtrue);
-
-	ent = &g_entities[num];
-	if (botsTeam.string[0])
-	{
-		axis = !Q_stricmp(botsTeam.string, "axis") ? qtrue : qfalse;
-	}
-	else
-	{
-		axis = TeamCount(-1, TEAM_AXIS) < TeamCount(-1, TEAM_ALLIES) ? qtrue : qfalse;
-	}
-	ent->client->sess.latchPlayerType = PC_ENGINEER;
-	SetTeam(ent, axis ? "red" : "blue", qtrue, axis ? WP_MP40 : WP_THOMPSON, axis ? WP_LUGER : WP_COLT, qtrue);
-}
-
-/// Adds or removes one bot at a time, until there are as many as asked for.
-static void keepCount(void)
-{
-	int i, count = 0, last = -1;
-
-	for (i = 0; i < level.maxclients; i++)
-	{
-		if (bots[i].ours)
-		{
-			count++;
-			last = i;
-		}
-	}
-	if (count < botsCount.integer)
-	{
-		addBot();
-	}
-	else if (count > botsCount.integer && last >= 0)
-	{
-		trap_DropClient(last, "disconnected", 0);
-	}
 }
 
 /// Tells the way finder which walls stand, what has been built, and where things have moved to.
@@ -219,6 +181,7 @@ static qboolean findGoal(gentity_t *ent, vec3_t out)
 {
 	gentity_t *target = NULL;
 	vec3_t    mins, maxs, feet;
+	const navWalker_t who = { Walk_Allowed(ent), 0, 0 };
 	float     best = 1e9f;
 	int       i;
 
@@ -255,7 +218,7 @@ static qboolean findGoal(gentity_t *ent, vec3_t out)
 		const int          axis = i & 1, far = (i >> 1) & 1, reach = 40 + 4 * i;
 		vec3_t             at, place;
 		float              length = 0;
-		int                k, whole, count;
+		int                whole, count;
 
 		at[axis]     = far ? maxs[axis] + 24 + reach * random() : mins[axis] - 24 - reach * random();
 		at[1 - axis] = mins[1 - axis] + (maxs[1 - axis] - mins[1 - axis]) * random();
@@ -264,11 +227,7 @@ static qboolean findGoal(gentity_t *ent, vec3_t out)
 		{
 			continue;
 		}
-		count = Nav_Path(botNav, feet, place, Walk_Allowed(ent), way, ARRAY_LEN(way), &whole);
-		for (k = 1; k < count; k++)
-		{
-			length += Distance(way[k - 1].at, way[k].at);
-		}
+		count = Nav_Path(botNav, feet, place, &who, way, ARRAY_LEN(way), &whole, &length);
 		if (count && whole && length < best)
 		{
 			best = length;
@@ -278,12 +237,47 @@ static qboolean findGoal(gentity_t *ent, vec3_t out)
 	return best < 1e9f ? qtrue : qfalse;
 }
 
+/// Sets out for what it wants to do, and looks for something else when that is done or no longer worth it.
+static void followTask(bot_t *bot, gentity_t *ent, int now)
+{
+	const vec3_t before = { bot->task.at[0], bot->task.at[1], bot->task.at[2] };
+	const doing_t kind  = bot->task.kind;
+
+	if (bot->walk.leap.going || (now < bot->thinkTime && Task_Holds(bot, ent) && now < bot->task.until))
+	{
+		return;
+	}
+	bot->thinkTime = now + 1200 + rand() % 800; // comrades fall, walls too: looks again every now and then
+	if (!Task_Holds(bot, ent))
+	{
+		bot->task.kind = DO_NOTHING;
+	}
+	if (!Task_Choose(bot, ent, now))
+	{
+		return;
+	}
+	if (bot->task.kind != kind || Distance(before, bot->task.at) > 24)
+	{
+		// Each by its own way, unless every second counts.
+		bot->walk.who.spread = bot->task.kind == DO_DEFUSE || bot->task.kind == DO_REVIVE || bot->task.kind == DO_BRING || bot->task.kind == DO_RETURN ? 0 : Skill_Get(bot->level)->roam;
+		Walk_To(&bot->walk, ent, bot->task.at, now);
+		bot->arrived = qfalse;
+	}
+	if (bot->task.kind != kind && botsReport.integer)
+	{
+		static const char *doing[DO_KINDS] = { "nothing", "build", "blow up", "defuse", "flag", "take", "bring", "return", "ride", "cover", "guard", "revive", "heal", "supply", "mend", "hunt", "mine" };
+
+		G_Printf("bots: %d did %s, %s\n", (int)(ent - g_entities), doing[bot->task.kind], bot->task.ent >= MAX_CLIENTS && g_entities[bot->task.ent].track ? g_entities[bot->task.ent].track : "");
+	}
+}
+
 static void think(int num, int now)
 {
 	bot_t     *bot = &bots[num];
 	gentity_t *ent = &g_entities[num];
 	usercmd_t cmd;
 	vec3_t    view;
+	qboolean  fighting = qfalse, early = qfalse, busy = qfalse;
 	char      ignored[MAX_STRING_CHARS];
 	int       i;
 
@@ -305,6 +299,30 @@ static void think(int num, int now)
 	}
 	if (ent->client->sess.sessionTeam != TEAM_SPECTATOR && !(ent->client->ps.pm_flags & PMF_LIMBO) && ent->client->ps.pm_type == PM_NORMAL && ent->health > 0 && botNav)
 	{
+		const skill_t *skill = Skill_Get(bot->level);
+
+		if (!bot->alive)
+		{
+			// Just started: it looks where the map tells it to.
+			bot->alive         = qtrue;
+			bot->look.yaw      = bot->look.wantYaw = ent->client->ps.viewangles[YAW];
+			bot->look.pitch    = bot->look.wantPitch = 0;
+			bot->lastHealth    = ent->health;
+			bot->walk.who.taste = rand();
+			Com_Memset(bot->sight, 0, sizeof(bot->sight));
+			Com_Memset(&bot->task, 0, sizeof(bot->task));
+			Com_Memset(&bot->toss, 0, sizeof(bot->toss));
+			bot->walk.going = qfalse;
+			bot->thinkTime  = 0;
+			bot->enemy      = -1;
+		}
+		if (!botsPeace.integer)
+		{
+			See_Think(bot, ent, now);
+		}
+		fighting = Fight_Think(bot, ent, &cmd, now);
+		busy     = !botsPeace.integer && Throw_Think(bot, ent, &cmd, now) ? qtrue : qfalse;
+		Look_Turn(&bot->look, skill, (level.time - level.previousTime) / 1000.f);
 		if (bot->goalSerial != goalSerial && botsGoal.string[0] && now >= bot->retryTime)
 		{
 			vec3_t goal;
@@ -319,10 +337,25 @@ static void think(int num, int now)
 			{
 				bot->goalSerial = 0;
 				bot->retryTime  = now + 1000;
-				G_Printf("bots: %d finds no way to %s\n", num, botsGoal.string);
+				G_Printf("bots: %d finds no way to %s from %.0f %.0f %.0f, water %d\n", num, botsGoal.string, ent->client->ps.origin[0], ent->client->ps.origin[1], ent->client->ps.origin[2] - FEET, ent->waterlevel);
 			}
 		}
-		if (bot->walk.going && Walk_Think(&bot->walk, ent, &cmd, now))
+		if (!botsGoal.string[0])
+		{
+			followTask(bot, ent, now);
+			early = !fighting && !busy && bot->walk.going && Act_Early(bot, ent) ? qtrue : qfalse;
+		}
+		if (!botsPeace.integer && Throw_Flee(bot, ent, &cmd, now))
+		{
+			busy = qtrue;
+		}
+		else if (busy)
+		{
+			// Stands still to throw, unless it is on its way through the air.
+			bot->walk.movedTime = bot->walk.checkTime = now;
+			VectorCopy(ent->client->ps.origin, bot->walk.checkAt);
+		}
+		if (bot->walk.going && !early && !busy && Walk_Think(bot, ent, fighting, &cmd, now))
 		{
 			bot->arrived = qtrue;
 			if (!Q_stricmp(botsGoal.string, "anywhere"))
@@ -334,11 +367,23 @@ static void think(int num, int now)
 				G_Printf("bots: %d arrived after %.1f s, stuck %d times\n", num, (now - bot->walk.startTime) / 1000.f, bot->walk.stuck);
 			}
 		}
-		VectorSet(view, 0, bot->walk.yaw, 0);
+		if (!busy && fighting && !bot->walk.going)
+		{
+			vec3_t dir = { 0, 0, 0 };
+
+			Fight_Dodge(bot, ent, dir, now);
+			Walk_Press(bot->look.yaw, dir, 1, &cmd);
+		}
+		else if (!busy && !fighting && (early || !bot->walk.going) && !botsGoal.string[0])
+		{
+			Act_Think(bot, ent, &cmd, now);
+		}
+		VectorSet(view, bot->look.pitch, bot->look.yaw, 0);
 	}
 	else
 	{
 		VectorCopy(ent->client->ps.viewangles, view);
+		bot->alive = qfalse;
 		if (ent->client->ps.pm_type == PM_DEAD && !(ent->client->ps.pm_flags & PMF_LIMBO))
 		{
 			if (!bot->deadTime)
@@ -352,7 +397,7 @@ static void think(int num, int now)
 					G_Printf("bots: %d died at %.0f %.0f %.0f, water %d\n", num, ent->client->ps.origin[0], ent->client->ps.origin[1], ent->client->ps.origin[2] - FEET, ent->waterlevel);
 				}
 			}
-			else if (now - bot->deadTime > bot->giveUpTime)
+			else if (now - bot->deadTime > bot->giveUpTime && !Task_Awaited(num))
 			{
 				cmd.upmove = 127;
 			}
@@ -373,24 +418,29 @@ void Bots_Frame(int now)
 {
 	int i;
 
-	trap_Cvar_Update(&botsCount);
-	trap_Cvar_Update(&botsTeam);
+	Roster_Update();
 	trap_Cvar_Update(&botsGoal);
 	trap_Cvar_Update(&botsReport);
+	trap_Cvar_Update(&botsPeace);
 	if (botsGoal.modificationCount != goalChanges)
 	{
 		goalChanges = botsGoal.modificationCount;
 		goalSerial++;
 	}
-	if (!botNav && !building && botsCount.integer > 0 && nextCount >= 0 && now >= nextCount)
+	if (!botNav && !building && Roster_Wanted() > 0 && nextCount >= 0 && now >= nextCount)
 	{
 		loadMap(); // the first bot was asked for during the game
 		nextCount = building ? now : -1;
+	}
+	if (building)
+	{
+		Nav_Work(building, 1000);
 	}
 	if (building && Nav_Ready(building))
 	{
 		botNav   = building;
 		building = NULL;
+		saveSquares(botNav); // now as well as at the end: a server may be stopped at any time
 		G_Printf("bots: way finder ready after %.1f s\n", (trap_Milliseconds() - buildStart) / 1000.f);
 	}
 	if (botNav)
@@ -398,15 +448,18 @@ void Bots_Frame(int now)
 		if (now >= nextParts)
 		{
 			watchParts();
+			Leap_Reopen(now);
 			nextParts = now + 250;
 		}
-		Nav_Work(botNav, 1);
+		Nav_Work(botNav, 16);
 	}
 	if (botNav && now >= nextCount) // not before they can find their way: some start in the water
 	{
-		keepCount();
+		Roster_Keep();
 		nextCount = now + 200;
 	}
+	See_Listen(now);
+	Aims_Update(now);
 	for (i = 0; i < level.maxclients; i++)
 	{
 		if (bots[i].ours)

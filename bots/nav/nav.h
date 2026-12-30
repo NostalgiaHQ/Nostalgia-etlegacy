@@ -33,36 +33,58 @@ enum
 	NAV_AXIS   = 64,  ///< a door only the Axis can open
 	NAV_ALLIES = 128, ///< a door only the Allies can open
 	NAV_SWIM   = 256, ///< deep water with air above it; nobody goes where there is none, or into the sea
-	NAV_ALL    = 511
+	NAV_ALL    = 511,
+	NAV_DUCK   = 512, ///< with a jump or a drop: crouched, it only fits so
+	NAV_CLOSED = 1024, ///< see Nav_Close
+	NAV_LINK   = NAV_DROP | NAV_JUMP | NAV_LADDER
 };
 
 typedef struct
 {
 	float at[3];
 	int how;
+	unsigned link; ///< which drop, jump or ladder leads here; 0 for a way on foot
+	int face;      ///< ladders: the direction to look in to hold on, in degrees
 } navCorner_t;
+
+/// Who wants to go somewhere.
+typedef struct
+{
+	int allowed;    ///< NAV_ values
+	unsigned taste; ///< any number: with it the same places always seem as far, to another number other ones do
+	float spread;   ///< 0 takes the shortest way; 1 finds some places up to twice as far as they are
+} navWalker_t;
 
 /// Reads a map file. Returns NULL, with the reason in @p why, when it can't be used.
 nav_t *Nav_Create(const void *bsp, size_t size, char *why, int whySize);
 void Nav_Free(nav_t *nav);
 
+/// What was worked out before for this map, to be kept in a file. Nav_Save's result is to be given to free().
+/// Nav_Load belongs between Nav_Create and Nav_Start, and returns 0 when the file is of another map or damaged.
+int Nav_Load(nav_t *nav, const void *data, size_t size);
+void *Nav_Save(nav_t *nav, size_t *size);
+/// Whether there is anything new to save.
+int Nav_Unsaved(const nav_t *nav);
+
 /// Tells whether a moving or changing part of the map ("*1" and up) is in the way now, and where it stands.
 void Nav_SetModel(nav_t *nav, int model, int solid, const float origin[3]);
-/// Works out the whole map on a thread of its own. Until Nav_Ready says it is done, only Nav_Ready and Nav_Free may be
-/// called.
+/// Starts to work out the map, on threads of its own. Nothing below may be used before Nav_Ready says it is done.
 void Nav_Start(nav_t *nav);
 int Nav_Ready(const nav_t *nav);
-/// Works out up to @p most of the squares that have changed. Returns how many are left.
+/// To be called all the time: puts in up to @p most squares that are ready. Returns how many are left to do.
 int Nav_Work(nav_t *nav, int most);
 
 /// The nearest place to stand, no further than @p reach to the side. Returns 0 when there is none.
 int Nav_Place(const nav_t *nav, const float at[3], float reach, float out[3]);
 /// Whether one can walk there in a straight line.
 int Nav_Straight(const nav_t *nav, const float from[3], const float to[3], int allowed);
-/// Any place that can be walked to from here.
+/// Any place one can get to from here, and back.
 int Nav_Anywhere(const nav_t *nav, const float from[3], int allowed, float out[3]);
-/// The corners of the shortest way. Returns how many, 0 for none. @p whole is 0 when the way ends as near as one can get.
-int Nav_Path(const nav_t *nav, const float from[3], const float to[3], int allowed, navCorner_t *corners, int most, int *whole);
+/// The corners of the best way. Returns how many, 0 for none. @p whole is 0 when the way ends as near as one can get.
+/// @p length may be NULL, or gets how far it is, counting slow parts as further.
+int Nav_Path(const nav_t *nav, const float from[3], const float to[3], const navWalker_t *who, navCorner_t *corners, int most, int *whole, float *length);
+/// Closes a drop, jump or ladder that turned out not to work, or opens it again.
+void Nav_Close(nav_t *nav, unsigned link, int closed);
 
 #ifdef __cplusplus
 }

@@ -11,11 +11,11 @@
  */
 #include "bots.h"
 
-#define REPATH      300   // work the way out again this often (ms): the bot may have been pushed off it
+#define REPATH      600   // work the way out again this often (ms): the bot may have been pushed off it
 #define CORNER_NEAR 4.f   // at a corner
 #define CORNER_CUT  80.f  // from here on it may head for the next one, if nothing is in between
 #define ARRIVED     40.f
-#define TURN        540.f // degrees a second
+#define EDGE_NEAR   12.f  // near enough to where a jump, a drop or a ladder starts
 #define CHECK       500   // look for being stuck this often (ms)
 #define CHECK_MOVE  20.f  // moving less than this in that time is stuck; walking makes about 100
 #define PERSONAL    110.f // players closer than this are walked around
@@ -43,23 +43,23 @@ static float flatDistance(const vec3_t a, const vec3_t b)
 
 void Walk_To(walk_t *w, gentity_t *ent, const vec3_t goal, int now)
 {
-	const float yaw = ent->client->ps.viewangles[YAW];
+	const navWalker_t who = w->who;
 
 	Com_Memset(w, 0, sizeof(*w));
+	w->who = who;
 	VectorCopy(goal, w->goal);
 	VectorCopy(ent->client->ps.origin, w->checkAt);
 	w->going     = qtrue;
 	w->startTime = w->checkTime = now;
-	w->yaw       = yaw;
 }
 
 int Walk_Allowed(const gentity_t *ent)
 {
-	return NAV_WALK | NAV_CROUCH | NAV_DOOR | NAV_SWIM | (ent->client->sess.sessionTeam == TEAM_AXIS ? NAV_AXIS : NAV_ALLIES);
+	return NAV_WALK | NAV_CROUCH | NAV_DOOR | NAV_SWIM | NAV_LINK | (ent->client->sess.sessionTeam == TEAM_AXIS ? NAV_AXIS : NAV_ALLIES);
 }
 
 /// A closed door just ahead: looks at it and presses the use key now and then, as a person would.
-static void openDoor(walk_t *w, gentity_t *ent, const vec3_t dir, usercmd_t *cmd, int now)
+static void openDoor(walk_t *w, look_t *look, gentity_t *ent, const vec3_t dir, usercmd_t *cmd, int now)
 {
 	vec3_t    eyes, ahead;
 	trace_t   tr;
@@ -74,8 +74,8 @@ static void openDoor(walk_t *w, gentity_t *ent, const vec3_t dir, usercmd_t *cmd
 	{
 		return;
 	}
-	w->yaw = RAD2DEG(atan2(dir[1], dir[0]));
-	if (door->s.pos.trType == TR_STATIONARY && door->s.apos.trType == TR_STATIONARY && now - w->doorTime > 700)
+	Look_At(look, eyes, ahead, 1);
+	if (Look_Off(look, eyes, ahead) < 25 && door->s.pos.trType == TR_STATIONARY && door->s.apos.trType == TR_STATIONARY && now - w->doorTime > 700)
 	{
 		cmd->buttons |= BUTTON_ACTIVATE;
 		w->doorTime   = now;
@@ -84,9 +84,10 @@ static void openDoor(walk_t *w, gentity_t *ent, const vec3_t dir, usercmd_t *cmd
 
 static void findWay(walk_t *w, const gentity_t *ent, const vec3_t feet, int now)
 {
-	w->count    = Nav_Path(botNav, feet, w->goal, Walk_Allowed(ent), w->corners, WALK_CORNERS, &w->whole);
-	w->next     = w->count > 1 ? 1 : 0;
-	w->pathTime = now;
+	w->who.allowed = Walk_Allowed(ent);
+	w->count       = Nav_Path(botNav, feet, w->goal, &w->who, w->corners, WALK_CORNERS, &w->whole, NULL);
+	w->next        = w->count > 1 ? 1 : 0;
+	w->pathTime    = now;
 }
 
 /// At a narrow place the one nearest to it goes first; the others stop for a moment, or all of them jam in the door.
@@ -170,17 +171,16 @@ static void brakeDrift(const gentity_t *ent, vec3_t dir)
 	VectorNormalize(dir);
 }
 
-/// Turns a direction on the map into the keys for it, whatever way the bot looks.
-static void pressKeys(const walk_t *w, const vec3_t dir, usercmd_t *cmd)
+void Walk_Press(float yaw, const vec3_t dir, float speed, usercmd_t *cmd)
 {
-	const float angle   = DEG2RAD(w->yaw);
+	const float angle   = DEG2RAD(yaw);
 	const float forward = dir[0] * cos(angle) + dir[1] * sin(angle), right = dir[0] * sin(angle) - dir[1] * cos(angle);
 	const float most    = MAX(fabs(forward), fabs(right));
 
 	if (most > 0.01f)
 	{
-		cmd->forwardmove = (signed char)(127 * forward / most);
-		cmd->rightmove   = (signed char)(127 * right / most);
+		cmd->forwardmove = (signed char)(127 * speed * forward / most);
+		cmd->rightmove   = (signed char)(127 * speed * right / most);
 	}
 }
 
@@ -242,13 +242,22 @@ static void checkStuck(walk_t *w, const gentity_t *ent, int now)
 	w->checkTime = now;
 }
 
-qboolean Walk_Think(walk_t *w, gentity_t *ent, usercmd_t *cmd, int now)
+qboolean Walk_Think(bot_t *bot, gentity_t *ent, qboolean fighting, usercmd_t *cmd, int now)
 {
+	walk_t *w = &bot->walk;
 	vec3_t feet, dir;
-	float  distance, turn, most;
+	float  distance, turn;
 
+	if (w->leap.going)
+	{
+		Leap_Think(&w->leap, ent, &bot->look, fighting, cmd, now);
+		VectorCopy(ent->client->ps.origin, w->checkAt);
+		w->checkTime = w->movedTime = now;
+		w->pathTime  = 0;
+		return qfalse;
+	}
 	feetOf(ent, feet);
-	if (!w->pathTime || now - w->pathTime >= REPATH)
+	if (!w->pathTime || (now - w->pathTime >= REPATH && (ent->client->ps.groundEntityNum != ENTITYNUM_NONE || ent->waterlevel > 1)))
 	{
 		findWay(w, ent, feet, now);
 	}
@@ -259,6 +268,21 @@ qboolean Walk_Think(walk_t *w, gentity_t *ent, usercmd_t *cmd, int now)
 	while (w->next < w->count - 1)
 	{
 		distance = flatDistance(feet, w->corners[w->next].at);
+		if (w->corners[w->next + 1].link)
+		{
+			if (distance > EDGE_NEAR || !levelWith(ent, feet, &w->corners[w->next]))
+			{
+				break;
+			}
+			if (Leap_Busy(ent, &w->corners[w->next], &w->corners[w->next + 1]))
+			{
+				VectorCopy(ent->client->ps.origin, w->checkAt);
+				w->checkTime = w->movedTime = now;
+				return qfalse;
+			}
+			Leap_Start(&w->leap, &w->corners[w->next], &w->corners[w->next + 1], now);
+			return qfalse;
+		}
 		if (distance > CORNER_NEAR && (distance > CORNER_CUT || !Nav_Straight(botNav, feet, w->corners[w->next + 1].at, w->corners[w->next].how & w->corners[w->next + 1].how)))
 		{
 			break;
@@ -279,9 +303,22 @@ qboolean Walk_Think(walk_t *w, gentity_t *ent, usercmd_t *cmd, int now)
 	VectorSubtract(w->corners[w->next].at, feet, dir);
 	dir[2] = 0;
 	VectorNormalize(dir);
-	turn  = AngleNormalize180(RAD2DEG(atan2(dir[1], dir[0])) - w->yaw);
-	most  = TURN * (level.time - level.previousTime) / 1000.f;
-	w->yaw = AngleNormalize180(w->yaw + Com_Clamp(-most, most, turn));
+	turn = AngleNormalize180(RAD2DEG(atan2(dir[1], dir[0])) - bot->look.yaw);
+	if (!fighting)
+	{
+		// Looks where it goes: along the way rather than at its feet.
+		const navCorner_t *far = &w->corners[distance < 120 && w->next < w->count - 1 ? w->next + 1 : w->next];
+		vec3_t            eyes, at;
+
+		See_Eyes(ent, eyes);
+		VectorCopy(far->at, at);
+		at[2] += FEET + 30;
+		if (flatDistance(feet, at) > 24)
+		{
+			Look_At(&bot->look, eyes, at, 0.8f);
+			bot->look.wantPitch = Com_Clamp(-25, 25, bot->look.wantPitch);
+		}
+	}
 
 	if (letThrough(w, ent, feet, now))
 	{
@@ -309,7 +346,17 @@ qboolean Walk_Think(walk_t *w, gentity_t *ent, usercmd_t *cmd, int now)
 	}
 	else
 	{
-		openDoor(w, ent, dir, cmd, now);
+		openDoor(w, &bot->look, ent, dir, cmd, now);
+		if (fighting && !(w->corners[w->next].how & (NAV_CROUCH | NAV_SWIM)))
+		{
+			Fight_Dodge(bot, ent, dir, now);
+			if (VectorLengthSquared(dir) < 0.5f)
+			{
+				VectorCopy(ent->client->ps.origin, w->checkAt);
+				w->checkTime = w->movedTime = now;
+				return qfalse;
+			}
+		}
 		avoidPlayers(ent, dir);
 		brakeDrift(ent, dir);
 		if (ent->waterlevel > 1)
@@ -320,7 +367,7 @@ qboolean Walk_Think(walk_t *w, gentity_t *ent, usercmd_t *cmd, int now)
 		{
 			cmd->upmove = -127;
 		}
-		else if (fabs(turn) < 40 && (distance > 60 || w->next == w->count - 1))
+		else if (!fighting && fabs(turn) < 40 && (distance > 60 || w->next == w->count - 1))
 		{
 			cmd->buttons |= BUTTON_SPRINT;
 		}
@@ -330,6 +377,6 @@ qboolean Walk_Think(walk_t *w, gentity_t *ent, usercmd_t *cmd, int now)
 			w->movedTime = now;
 		}
 	}
-	pressKeys(w, dir, cmd);
+	Walk_Press(bot->look.yaw, dir, 1, cmd);
 	return qfalse;
 }

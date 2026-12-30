@@ -36,8 +36,8 @@ struct Solid
 	std::vector<Plane> planes;
 	Vec mins, maxs;
 	int model;   ///< 0 is the world, others are the moving or changing parts ("*1" and up)
-	bool ladder; ///< one of its sides can be climbed
 	bool water;  ///< not solid at all: to swim in
+	std::vector<int> rungs; ///< which of its planes can be climbed like a ladder
 };
 
 /// One entity of the map, as its keys and values.
@@ -53,6 +53,7 @@ struct Map
 	std::vector<Solid> solids;
 	std::vector<Entity> entities;
 	int models = 0;
+	std::vector<std::pair<Vec, Vec> > boxes; ///< around each model
 	Vec mins, maxs;
 	std::string error;
 

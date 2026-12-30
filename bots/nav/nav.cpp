@@ -13,9 +13,66 @@
 
 #include "mesh.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
+
+namespace
+{
+/// Measures how far things seem to one walker.
+class Filter : public dtQueryFilter
+{
+public:
+	explicit Filter(int allowed, unsigned taste = 0, float spread = 0) : taste(taste), spread(spread)
+	{
+		setIncludeFlags((unsigned short)(allowed & NAV_ALL));
+		setExcludeFlags(NAV_CLOSED);
+		setAreaCost(nav::AREA_CROUCH, 2.f);
+		setAreaCost(nav::AREA_SWIM, 3.f);
+		setAreaCost(nav::AREA_FALL, 9.f); // hurts
+		setAreaCost(nav::AREA_JUMP, 2.5f);
+		setAreaCost(nav::AREA_LADDER, 2.f);
+	}
+	float getCost(const float *a, const float *b, const dtPolyRef prevRef, const dtMeshTile *prevTile, const dtPoly *prevPoly, const dtPolyRef curRef, const dtMeshTile *curTile,
+	              const dtPoly *curPoly, const dtPolyRef nextRef, const dtMeshTile *nextTile, const dtPoly *nextPoly) const override
+	{
+		float cost = dtQueryFilter::getCost(a, b, prevRef, prevTile, prevPoly, curRef, curTile, curPoly, nextRef, nextTile, nextPoly);
+		if (curPoly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+		{
+			// Slowing down, turning, getting ready: not for the sake of a few steps.
+			cost += curPoly->getArea() == nav::AREA_JUMP ? 150.f : 50.f;
+		}
+		if (spread > 0)
+		{
+			const int at[3] = { (int)taste, curTile->header->x, curTile->header->y };
+			cost           *= 1 + spread * (nav::hash(at, sizeof(at)) >> 40) / (float)(1 << 24);
+		}
+		return cost;
+	}
+
+private:
+	unsigned taste;
+	float spread;
+};
+
+const float AROUND[3] = { 40, 72, 40 };
+
+/// The floor someone is on, or swims or falls above.
+dtPolyRef under(const nav_t *nav, const float from[3], const dtQueryFilter &filter, float *at)
+{
+	float p[3];
+	dtPolyRef ref = 0;
+	nav::toRecast(from, p);
+	for (int i = 0; i < 4 && !ref; i++, p[1] -= 72)
+	{
+		nav->query->findNearestPoly(p, AROUND, &filter, &ref, at);
+	}
+	return ref;
+}
+} // namespace
 
 nav_t *Nav_Create(const void *bsp, size_t size, char *why, int whySize)
 {
@@ -27,6 +84,7 @@ nav_t *Nav_Create(const void *bsp, size_t size, char *why, int whySize)
 	}
 	else if (nav->start(reason))
 	{
+		nav->mapHash = nav::hash(bsp, size);
 		return nav.release();
 	}
 	snprintf(why, whySize, "%s", reason.c_str());
@@ -38,6 +96,28 @@ void Nav_Free(nav_t *nav)
 	delete nav;
 }
 
+int Nav_Load(nav_t *nav, const void *data, size_t size)
+{
+	return nav->store.read(data, size, nav->mapHash);
+}
+
+void *Nav_Save(nav_t *nav, size_t *size)
+{
+	const nav::Blob all = nav->store.write(nav->mapHash);
+	void *out           = malloc(all.size());
+	*size               = out ? all.size() : 0;
+	if (out)
+	{
+		memcpy(out, all.data(), all.size());
+	}
+	return out;
+}
+
+int Nav_Unsaved(const nav_t *nav)
+{
+	return nav->store.changed;
+}
+
 void Nav_SetModel(nav_t *nav, int model, int solid, const float origin[3])
 {
 	nav->change(model, solid != 0, nav::Vec{ origin[0], origin[1], origin[2] });
@@ -45,12 +125,7 @@ void Nav_SetModel(nav_t *nav, int model, int solid, const float origin[3])
 
 void Nav_Start(nav_t *nav)
 {
-	nav->thread = std::thread([nav] {
-		while (!nav->stop && Nav_Work(nav, 1))
-		{
-		}
-		nav->ready = true;
-	});
+	nav->startWorkers();
 }
 
 int Nav_Ready(const nav_t *nav)
@@ -60,21 +135,14 @@ int Nav_Ready(const nav_t *nav)
 
 int Nav_Work(nav_t *nav, int most)
 {
-	for (; most > 0 && !nav->waiting.empty(); most--)
-	{
-		const int square = nav->waiting.back();
-		nav->waiting.pop_back();
-		nav->isWaiting[square] = 0;
-		nav->work(square);
-	}
-	return (int)nav->waiting.size();
+	return nav->turn(most);
 }
 
 int Nav_Place(const nav_t *nav, const float at[3], float reach, float out[3])
 {
 	float p[3], found[3];
 	const float room[3] = { reach, 72, reach };
-	dtQueryFilter filter;
+	const Filter filter(NAV_ALL);
 	dtPolyRef ref = 0;
 	nav::toRecast(at, p);
 	if (dtStatusFailed(nav->query->findNearestPoly(p, room, &filter, &ref, found)) || !ref)
@@ -91,8 +159,7 @@ int Nav_Straight(const nav_t *nav, const float from[3], const float to[3], int a
 	float p[3], q[3], a[3], t = 0, normal[3], height;
 	dtPolyRef start = 0, way[256];
 	int count       = 0;
-	dtQueryFilter filter;
-	filter.setIncludeFlags((unsigned short)allowed);
+	const Filter filter(allowed);
 	nav::toRecast(from, p);
 	nav::toRecast(to, q);
 	if (dtStatusFailed(nav->query->findNearestPoly(p, room, &filter, &start, a)) || !start
@@ -106,40 +173,36 @@ int Nav_Straight(const nav_t *nav, const float from[3], const float to[3], int a
 
 int Nav_Anywhere(const nav_t *nav, const float from[3], int allowed, float out[3])
 {
-	const float room[3] = { 40, 72, 40 };
-	float p[3], a[3], found[3];
-	dtPolyRef start = 0, ref = 0;
-	dtQueryFilter filter;
-	filter.setIncludeFlags((unsigned short)allowed);
-	nav::toRecast(from, p);
-	nav->query->findNearestPoly(p, room, &filter, &start, a);
-	if (!start || dtStatusFailed(nav->query->findRandomPointAroundCircle(start, a, 1e5f, &filter, [] { return rand() / (RAND_MAX + 1.f); }, &ref, found)) || !ref)
+	const Filter filter(allowed);
+	float a[3], found[3];
+	const dtPolyRef start = under(nav, from, filter, a);
+	for (int i = 0; i < 8 && start; i++)
 	{
-		return 0;
+		static dtPolyRef back[2048];
+		dtPolyRef ref = 0;
+		int count     = 0;
+		if (dtStatusSucceed(nav->query->findRandomPointAroundCircle(start, a, 1e5f, &filter, [] { return rand() / (RAND_MAX + 1.f); }, &ref, found)) && ref
+		    && dtStatusSucceed(nav->query->findPath(ref, start, found, a, &filter, back, &count, 2048)) && count && back[count - 1] == start)
+		{
+			nav::toGame(found, out);
+			return 1;
+		}
 	}
-	nav::toGame(found, out);
-	return 1;
+	return 0;
 }
 
-int Nav_Path(const nav_t *nav, const float from[3], const float to[3], int allowed, navCorner_t *corners, int most, int *whole)
+int Nav_Path(const nav_t *nav, const float from[3], const float to[3], const navWalker_t *who, navCorner_t *corners, int most, int *whole, float *length)
 {
-	const int LONGEST = 1024;
-	dtPolyRef start = 0, end = 0, polys[LONGEST];
+	const int LONGEST = 2048;
+	static dtPolyRef polys[LONGEST];
 	float a[3], b[3], p[3];
-	const float room[3] = { 40, 72, 40 };
-	int count           = 0;
-	dtQueryFilter filter;
-	filter.setIncludeFlags((unsigned short)allowed);
-	filter.setAreaCost(2, 2.f); // crouching is slow, AREA_CROUCH
-	filter.setAreaCost(6, 3.f); // and so is swimming, AREA_SWIM
-	*whole = 0;
-	nav::toRecast(from, p);
-	for (int i = 0; i < 4 && !start; i++, p[1] -= 72) // someone swimming or falling is high above the floor
-	{
-		nav->query->findNearestPoly(p, room, &filter, &start, a);
-	}
+	int count = 0;
+	const Filter filter(who->allowed, who->taste, who->spread);
+	const dtPolyRef start = under(nav, from, filter, a);
+	dtPolyRef end         = 0;
+	*whole                = 0;
 	nav::toRecast(to, p);
-	nav->query->findNearestPoly(p, room, &filter, &end, b);
+	nav->query->findNearestPoly(p, AROUND, &filter, &end, b);
 	if (!start || !end || dtStatusFailed(nav->query->findPath(start, end, a, b, &filter, polys, &count, LONGEST)) || !count)
 	{
 		return 0;
@@ -157,12 +220,37 @@ int Nav_Path(const nav_t *nav, const float from[3], const float to[3], int allow
 	for (int i = 0; i < n; i++)
 	{
 		unsigned short how = NAV_WALK;
+		corners[i].link    = 0;
+		corners[i].face    = 0;
 		if (i > 0 && refs[i - 1])
 		{
 			nav->mesh->getPolyFlags(refs[i - 1], &how);
+			if (const dtOffMeshConnection *link = nav->mesh->getOffMeshConnectionByRef(refs[i - 1]))
+			{
+				corners[i].link = refs[i - 1];
+				corners[i].face = (int)link->userId;
+			}
 		}
 		nav::toGame(&at[i * 3], corners[i].at);
 		corners[i].how = how;
 	}
+	if (length)
+	{
+		*length = 0;
+		for (int i = 1; i < n; i++)
+		{
+			const float *u = corners[i - 1].at, *v = corners[i].at;
+			*length += std::sqrt((v[0] - u[0]) * (v[0] - u[0]) + (v[1] - u[1]) * (v[1] - u[1]) + (v[2] - u[2]) * (v[2] - u[2])) * (corners[i].how & (NAV_CROUCH | NAV_SWIM | NAV_JUMP) ? 2.f : 1.f);
+		}
+	}
 	return n;
+}
+
+void Nav_Close(nav_t *nav, unsigned link, int closed)
+{
+	unsigned short flags = 0;
+	if (dtStatusSucceed(nav->mesh->getPolyFlags(link, &flags)))
+	{
+		nav->mesh->setPolyFlags(link, (unsigned short)(closed ? flags | NAV_CLOSED : flags & ~NAV_CLOSED));
+	}
 }

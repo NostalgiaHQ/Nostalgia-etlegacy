@@ -11,6 +11,8 @@
  */
 #include "map.h"
 
+#include "space.h"
+
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -73,10 +75,6 @@ template<class T> bool open(const char *file, size_t size, int lump, Lump<T> &ou
 	return true;
 }
 
-Vec operator-(Vec a, Vec b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
-Vec operator+(Vec a, Vec b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
-Vec operator*(Vec a, float f) { return { a.x * f, a.y * f, a.z * f }; }
-float dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 Vec cross(Vec a, Vec b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
 
 bool normalize(Vec &v)
@@ -116,10 +114,9 @@ void addTriangle(std::vector<Solid> &out, Vec a, Vec b, Vec c, int model)
 		return;
 	}
 	Solid s;
-	s.model  = model;
-	s.ladder = false;
-	s.water  = false;
-	s.mins   = s.maxs = a;
+	s.model = model;
+	s.water = false;
+	s.mins  = s.maxs = a;
 	const Vec corner[3] = { a, b, c };
 	for (Vec p : corner)
 	{
@@ -267,10 +264,11 @@ bool Map::read(const void *data, size_t size)
 			error = "the map file is damaged";
 			return false;
 		}
+		boxes.push_back(std::make_pair(Vec{ model.mins[0], model.mins[1], model.mins[2] }, Vec{ model.maxs[0], model.maxs[1], model.maxs[2] }));
 		if (m == 0)
 		{
-			mins = { model.mins[0], model.mins[1], model.mins[2] };
-			maxs = { model.maxs[0], model.maxs[1], model.maxs[2] };
+			mins = boxes[0].first;
+			maxs = boxes[0].second;
 		}
 		for (int b = model.firstBrush; b < model.firstBrush + model.brushes; b++)
 		{
@@ -284,7 +282,6 @@ bool Map::read(const void *data, size_t size)
 			Solid s;
 			s.water  = !(shaders[brush.shader].contents & SOLID_TO_PLAYER);
 			s.model  = m;
-			s.ladder = false;
 			float box[6];
 			for (int i = 0; i < brush.sides; i++)
 			{
@@ -296,7 +293,10 @@ bool Map::read(const void *data, size_t size)
 				}
 				const FilePlane p = planes[side.plane];
 				s.planes.push_back({ { p.n[0], p.n[1], p.n[2] }, p.d });
-				s.ladder |= shaders.holds(side.shader, 1) && (shaders[side.shader].surface & LADDER);
+				if (shaders.holds(side.shader, 1) && (shaders[side.shader].surface & LADDER) && std::fabs(p.n[2]) < 0.3f)
+				{
+					s.rungs.push_back(i);
+				}
 				if (i < 6)
 				{
 					box[i] = p.d;

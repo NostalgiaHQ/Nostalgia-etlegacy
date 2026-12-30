@@ -45,16 +45,24 @@ waypoint file. Build with `-DFEATURE_OMNIBOT=OFF`, so that its interface in `ven
 |---|---|
 | `bots/bots.cmake` | Adds the bots to the game's library, and calls the game's own `vmMain` `G_vmMain`. |
 | `bots/game/entry.c` | The library's entry point: passes everything on to the game, and gives the bots their turn. |
-| `bots/game/bots.c` | Adds and removes bots, and tells the way finder what stands, what fell and what was built. |
-| `bots/game/walk.c` | Walks along a way: corners, doors, water, other players, getting free. |
-| `bots/nav/map.cpp` | Reads the solids of a map file. |
-| `bots/nav/mesh.cpp` | Makes the navigation mesh in squares, on a thread of its own when a map starts. A square is made again when something in it changes. |
+| `bots/game/bots.c` | Each bot's turn, and what stands, fell and was built, for the way finder. |
+| `bots/game/roster.c` | How many bots, on which side, how skilled, and which class the side lacks most. |
+| `bots/game/skill.c` | The five levels of skill, from Recruit to Veteran, in one table. |
+| `bots/game/see.c`, `look.c`, `fight.c` | What a bot sees, hears and calls out; how fast it turns; whom it shoots at, how steadily, with what. |
+| `bots/game/throw.c` | Works out the arc of a hand grenade and throws it; runs from what is about to go off. |
+| `bots/game/mine.c` | Picks places for mines on the enemy's way. |
+| `bots/game/aims.c`, `task.c`, `act.c` | What the map asks of each side, read from the map's own triggers; what each bot does about it; how it builds, blows up, defuses, revives and supplies. |
+| `bots/game/walk.c`, `leap.c` | Walks along a way: corners, doors, water, other players, getting free. Drops, jumps and ladders. |
+| `bots/nav/map.cpp`, `space.cpp` | Reads the solids of a map file, and tells what a player's box fits through. |
+| `bots/nav/mesh.cpp`, `links.cpp` | Makes the navigation mesh in squares, on threads of its own when a map starts, and finds the drops, jumps and ladders between its parts. A square is made again when something in it changes. |
+| `bots/nav/store.cpp` | Keeps finished squares, so that the next round starts at once: `legacy/bots/<map>.nav` under `fs_homepath`. A file of another map or a damaged one is refused and made again. |
 | `bots/nav/nav.h` | What the game may ask: a place to stand, a way, a straight line. |
 | `bots/tools/navtool.cpp` | The same without a game: checks a map file and draws its mesh and a way (`cmake --build . --target navtool`). |
 | `bots/third_party/recastnavigation` | Recast and Detour 1.6.0 (commit 6dc1667f), unchanged, zlib licence. |
 
-Settings, for testing so far: `bots_count`, `bots_team` (`axis`, `allies`, or empty for even teams), `bots_goal` (a name from
-the map, `x y z`, or `anywhere`), `bots_report 1`.
+Settings: `bots_count`, `bots_team` (`axis`, `allies`, or empty for even teams) and `bots_skill` (1 to 5, or `2 4` for a mix).
+For testing: `bots_class` (one class for all), `bots_goal` (a name from the map, `x y z`, or `anywhere`; empty for the match
+itself), `bots_peace 1` (nobody shoots) and `bots_report` (1 tells what they do, 2 follows every jump).
 
 ## Building
 

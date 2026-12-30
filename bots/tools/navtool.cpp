@@ -9,7 +9,7 @@
  * @file navtool.cpp
  * @brief Works out a map's navigation mesh without the game, and checks it.
  *
- * navtool map.bsp                        size, time, and how many starting places are joined to each other
+ * navtool map.bsp                        size, time, and whether every starting place is joined to the rest
  * navtool map.bsp out.bmp x y z x y z    also the way from one place to another (feet), and a picture of it all
  */
 #include "../nav/mesh.h"
@@ -23,6 +23,7 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <thread>
 
 namespace
 {
@@ -181,29 +182,61 @@ int main(int argc, char **argv)
 	}
 	printf("read in %.0f ms: %zu solids, %zu entities, %d parts\n", now() - start, nav->map.solids.size(), nav->map.entities.size(), nav->map.models - 1);
 	start = now();
-	double slowest = 0;
-	for (int left = 1; left;)
+	Nav_Start(nav);
+	while (Nav_Work(nav, 64))
 	{
-		const double t = now();
-		left = Nav_Work(nav, 1);
-		slowest = std::max(slowest, now() - t);
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
 	}
 	const dtNavMesh &mesh = *nav->mesh;
-	int polys = 0, bytes = 0;
+	int polys = 0, bytes = 0, links[nav::AREAS] = {}, loose = 0;
 	for (int i = 0; i < mesh.getMaxTiles(); i++)
 	{
 		if (const dtMeshHeader *h = mesh.getTile(i)->header)
 		{
-			polys += h->polyCount;
+			polys += h->polyCount - h->offMeshConCount;
 			bytes += mesh.getTile(i)->dataSize;
+			for (int j = h->offMeshBase; j < h->polyCount; j++)
+			{
+				const dtPoly &p = mesh.getTile(i)->polys[j];
+				int ends        = 0; // one link leads out of it; the way in belongs to the floor it starts from
+				for (unsigned int k = p.firstLink; k != DT_NULL_LINK; k = mesh.getTile(i)->links[k].next)
+				{
+					ends++;
+				}
+				ends >= 2 ? links[p.getArea()]++ : loose++;
+			}
 		}
 	}
-	printf("mesh in %.0f ms: %d squares (slowest %.0f ms), %d polygons, %d KB\n", now() - start, nav->across * nav->along, slowest, polys, bytes / 1024);
+	printf("mesh in %.0f ms: %d squares, %d polygons, %d KB\n", now() - start, nav->across * nav->along, polys, bytes / 1024);
+	printf("ways: %d drops, %d that hurt, %d jumps, %d ladders; %d lead nowhere\n", links[nav::AREA_DROP], links[nav::AREA_FALL], links[nav::AREA_JUMP], links[nav::AREA_LADDER], loose);
+	{
+		// What is saved must load again, and give the same squares without any work.
+		size_t size = 0;
+		void *saved = Nav_Save(nav, &size);
+		nav_t *again = Nav_Create(bsp.data(), bsp.size(), why, sizeof(why));
+		start = now();
+		const bool good = Nav_Load(again, saved, size) && Nav_Work(again, 1 << 30) == 0 && Nav_Ready(again) && !Nav_Unsaved(again);
+		((char *)saved)[size / 2] ^= 1;
+		nav_t *third = Nav_Create(bsp.data(), bsp.size(), why, sizeof(why));
+		const bool refused = !Nav_Load(third, saved, size);
+		printf("saved: %zu KB, loaded in %.0f ms%s%s\n", size / 1024, now() - start, good ? "" : ", BUT NOT WHOLE", refused ? "" : ", A DAMAGED FILE WAS TAKEN");
+		free(saved);
+		Nav_Free(again);
+		Nav_Free(third);
+	}
 
-	// The starting places, sorted into groups that can walk to each other.
-	std::vector<std::set<dtPolyRef> > groups;
-	std::vector<std::map<std::string, int> > members;
-	int lost = 0;
+	// From every starting place one has to get to the largest part of the map.
+	struct Start
+	{
+		std::string team;
+		nav::Vec at;
+		dtPolyRef ref;
+		size_t reached;
+	};
+	std::vector<Start> starts;
+	std::map<dtPolyRef, size_t> known;
+	size_t most = 0;
+	int lost    = 0;
 	for (const nav::Entity &e : nav->map.entities)
 	{
 		const std::string kind = e.get("classname");
@@ -214,33 +247,22 @@ int main(int argc, char **argv)
 		}
 		const float at[3]   = { o.x, o.y, o.z - 24 };
 		const dtPolyRef ref = polyAt(*nav, at);
-		if (!ref)
+		if (ref && !known.count(ref))
+		{
+			known[ref] = reach(mesh, ref).size();
+		}
+		starts.push_back({ kind == "team_CTF_redspawn" ? "Axis" : "Allies", o, ref, ref ? known[ref] : 0 });
+		most = std::max(most, starts.back().reached);
+	}
+	for (const Start &s : starts)
+	{
+		if (s.reached < most / 2)
 		{
 			lost++;
-			printf("no floor for a starting place at %.0f %.0f %.0f\n", o.x, o.y, o.z);
-			continue;
+			printf("cut off: %s at %.0f %.0f %.0f, reaches %zu polygons\n", s.team.c_str(), s.at.x, s.at.y, s.at.z, s.reached);
 		}
-		size_t g = 0;
-		while (g < groups.size() && !groups[g].count(ref))
-		{
-			g++;
-		}
-		if (g == groups.size())
-		{
-			groups.push_back(reach(mesh, ref));
-			members.push_back({});
-		}
-		members[g][kind == "team_CTF_redspawn" ? "Axis" : "Allies"]++;
 	}
-	for (size_t g = 0; g < groups.size(); g++)
-	{
-		printf("group %zu: %zu polygons, starting places:", g + 1, groups[g].size());
-		for (const auto &m : members[g])
-		{
-			printf(" %s %d", m.first.c_str(), m.second);
-		}
-		printf("\n");
-	}
+	printf("starting places: %zu, cut off %d; the largest part has %zu polygons\n", starts.size(), lost, most);
 	if (argc == 9)
 	{
 		float a[3], b[3];
@@ -252,17 +274,15 @@ int main(int argc, char **argv)
 		static navCorner_t corners[1024];
 		int whole = 0;
 		start = now();
-		const int n = Nav_Path(nav, a, b, NAV_ALL, corners, 1024, &whole);
-		const double took = now() - start;
+		const navWalker_t who = { NAV_ALL, 0, 0 };
 		float length = 0;
-		for (int i = 1; i < n; i++)
-		{
-			length += std::hypot(corners[i].at[0] - corners[i - 1].at[0], corners[i].at[1] - corners[i - 1].at[1]);
-		}
+		const int n = Nav_Path(nav, a, b, &who, corners, 1024, &whole, &length);
+		const double took = now() - start;
 		printf("way: %d corners, %.0f units, %s, found in %.1f ms\n", n, length, !n ? "none" : whole ? "all the way" : "NOT all the way", took);
 		for (int i = 0; i < n; i++)
 		{
-			printf("  %.0f %.0f %.0f%s\n", corners[i].at[0], corners[i].at[1], corners[i].at[2], corners[i].how == NAV_WALK ? "" : corners[i].how == NAV_CROUCH ? " crouch" : " other");
+			const int how = corners[i].how;
+			printf("  %.0f %.0f %.0f%s\n", corners[i].at[0], corners[i].at[1], corners[i].at[2], how & NAV_LADDER ? " ladder" : how & NAV_JUMP ? " jump" : how & NAV_DROP ? " drop" : how & NAV_CROUCH ? " crouch" : how & NAV_SWIM ? " swim" : how & NAV_WALK ? "" : " door");
 		}
 		const std::set<dtPolyRef> reached = reach(mesh, polyAt(*nav, a));
 		std::vector<Floor> floors;
@@ -292,6 +312,18 @@ int main(int argc, char **argv)
 			for (int i = 2; i < fl.poly->vertCount; i++)
 			{
 				picture.triangle(v[0], v[i - 1], v[i], light / 3, light, light / 2);
+			}
+		}
+		for (int i = 0; i < mesh.getMaxTiles(); i++)
+		{
+			const dtMeshTile *tile = mesh.getTile(i);
+			for (int j = 0; tile->header && j < tile->header->offMeshConCount; j++)
+			{
+				float u[3], v[3];
+				nav::toGame(tile->offMeshCons[j].pos, u);
+				nav::toGame(tile->offMeshCons[j].pos + 3, v);
+				const int area = tile->polys[tile->offMeshCons[j].poly].getArea();
+				picture.line(u, v, area == nav::AREA_JUMP ? 240 : 60, area == nav::AREA_LADDER ? 240 : 90, area == nav::AREA_JUMP ? 60 : 240, 0);
 			}
 		}
 		for (int i = 1; i < n; i++)

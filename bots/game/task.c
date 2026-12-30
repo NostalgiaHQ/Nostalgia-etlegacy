@@ -1,0 +1,471 @@
+/*
+ * Nostalgia: bots for ET: Legacy
+ * Copyright (C) 2026 Tautvydas Derzinskas
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation, version 3. It comes with NO WARRANTY; see COPYING.txt.
+ */
+/**
+ * @file task.c
+ * @brief Each bot weighs everything that could be done: how much it matters, whether it can do it, how far it is and how
+ * many others are at it already. The best wins. So a team spreads out by itself, and fills in where someone falls.
+ */
+#include "bots.h"
+
+#define FAR       2600.f // this far away something is worth half as much
+#define KEEP      1.3f   // what it does already counts this much more
+#define TRIED     5      // looks for a way to this many of the best things
+#define LOW_AMMO  0.35f  // of what a player carries at most
+#define STAY      9000   // stands guard for about this long (ms), then thinks again
+
+typedef struct
+{
+	doing_t kind;
+	int ent, target;
+	float value;
+	const objective_t *aim;
+	vec3_t at;
+	qboolean exact;          // at is the place itself; else look for one near the aim
+} choice_t;
+
+static team_t teamOf(const gentity_t *ent)
+{
+	return ent->client->sess.sessionTeam;
+}
+
+static int classOf(const gentity_t *ent)
+{
+	return ent->client->sess.playerType;
+}
+
+/// How many others of its side are at it.
+static int others(const gentity_t *ent, doing_t kind, int target)
+{
+	int i, count = 0;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (bots[i].ours && &g_entities[i] != ent && bots[i].alive && bots[i].task.kind == kind && bots[i].task.ent == target && teamOf(&g_entities[i]) == teamOf(ent))
+		{
+			count++;
+		}
+	}
+	return count;
+}
+
+static float ammoShare(const gentity_t *ent)
+{
+	const weapon_t weapon = Fight_Weapon(ent, 800);
+
+	if (weapon == WP_NONE || !GetWeaponTableData(weapon)->useClip)
+	{
+		return 0;
+	}
+	return (Fight_Clip(ent, weapon) + Fight_Ammo(ent, weapon)) / (float)(GetWeaponTableData(weapon)->maxClip + GetWeaponTableData(weapon)->maxAmmo);
+}
+
+static float healthShare(const gentity_t *ent)
+{
+	return ent->health / (float)MAX(1, ent->client->ps.stats[STAT_MAX_HEALTH]);
+}
+
+static void put(choice_t *choices, int *count, int most, const choice_t *choice)
+{
+	int i;
+
+	if (choice->value <= 0)
+	{
+		return;
+	}
+	for (i = MIN(*count, most - 1); i > 0 && choices[i - 1].value < choice->value; i--)
+	{
+		choices[i] = choices[i - 1];
+	}
+	if (i < most && (i < *count || *count < most))
+	{
+		choices[i] = *choice;
+		*count     = MIN(*count + 1, most);
+	}
+}
+
+/// The value of an aim to this bot, before the way there is known; 0 when it is not for it.
+static float worth(const gentity_t *ent, const objective_t *aim, doing_t *kind)
+{
+	static const int wanted[DO_KINDS] = { [DO_BUILD] = 1, [DO_BLOW] = 2, [DO_DEFUSE] = 2, [DO_FLAG] = 3, [DO_TAKE] = 3, [DO_BRING] = 1, [DO_RETURN] = 3, [DO_RIDE] = 3, [DO_COVER] = 2, [DO_GUARD] = 2 };
+	const int        class   = classOf(ent);
+	const qboolean   mine    = aim->team == teamOf(ent) ? qtrue : qfalse;
+	const qboolean   carries = ent->client->ps.powerups[PW_REDFLAG] || ent->client->ps.powerups[PW_BLUEFLAG] ? qtrue : qfalse;
+	float            value   = aim->value;
+	int              crowd;
+
+	*kind = aim->kind;
+	if (carries)
+	{
+		return mine && aim->kind == DO_BRING ? value : 0;
+	}
+	if (aim->kind == DO_BRING)
+	{
+		return 0;
+	}
+	if (!mine)
+	{
+		// What the others want is ours to hold. A mine that ticks is no place to stand.
+		if (aim->kind == DO_DEFUSE || aim->kind == DO_RIDE || aim->kind == DO_RETURN)
+		{
+			return 0;
+		}
+		*kind  = DO_GUARD;
+		value *= aim->kind == DO_BUILD ? 0.45f : 0.6f;
+		value *= class == PC_SOLDIER ? 1.15f : 1;
+	}
+	else if (aim->kind == DO_BUILD || aim->kind == DO_BLOW || aim->kind == DO_DEFUSE)
+	{
+		if (class != PC_ENGINEER)
+		{
+			*kind  = DO_COVER;
+			value *= class == PC_MEDIC ? 0.75f : 0.65f;
+			if (aim->value < 50)
+			{
+				return 0;
+			}
+		}
+		else if (aim->kind == DO_BLOW && Act_Dynamite(aim->mins, aim->maxs, aim->team, qtrue))
+		{
+			*kind  = DO_COVER; // it ticks: keep their engineers away
+			value *= 1.1f;
+		}
+	}
+	else if (aim->kind == DO_RIDE && class == PC_ENGINEER)
+	{
+		value *= 0.7f; // it repairs instead
+	}
+	crowd = others(ent, *kind, aim->ent);
+	return value / (1 + 1.4f * MAX(0, crowd + 1 - wanted[*kind]) / wanted[*kind] + 0.15f * crowd);
+}
+
+/// What a comrade or it needs.
+static void addNeeds(const bot_t *bot, const gentity_t *ent, choice_t *choices, int *count, int most)
+{
+	const skill_t *skill = Skill_Get(bot->level);
+	const int     class  = classOf(ent);
+	const float   health = healthShare(ent), ammo = ammoShare(ent);
+	int           i;
+
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const int       num    = level.sortedClients[i];
+		const gentity_t *mate  = &g_entities[num];
+		choice_t        choice;
+		float           distance;
+
+		if (mate == ent || teamOf(mate) != teamOf(ent) || (mate->client->ps.pm_flags & PMF_LIMBO))
+		{
+			continue;
+		}
+		distance = Distance(mate->client->ps.origin, ent->client->ps.origin);
+		if (distance > 2000)
+		{
+			continue;
+		}
+		Com_Memset(&choice, 0, sizeof(choice));
+		choice.exact = qtrue;
+		choice.ent   = choice.target = num;
+		VectorCopy(mate->client->ps.origin, choice.at);
+		choice.at[2] -= FEET;
+		if (class == PC_MEDIC && mate->client->ps.pm_type == PM_DEAD && mate->client->ps.groundEntityNum != ENTITYNUM_NONE)
+		{
+			choice.kind  = DO_REVIVE;
+			choice.value = (60 + 90 * skill->team) * (distance < 1000 ? 1 : 0.6f);
+		}
+		else if (class == PC_MEDIC && mate->health > 0 && healthShare(mate) < 0.7f && Act_Charged(ent, WP_MEDKIT) && distance < 1100)
+		{
+			choice.kind  = DO_HEAL;
+			choice.value = (20 + 110 * skill->team) * (1 - healthShare(mate));
+		}
+		else if (class == PC_FIELDOPS && mate->health > 0 && ammoShare(mate) < 0.5f && Act_Charged(ent, WP_AMMO) && distance < 1100)
+		{
+			choice.kind  = DO_SUPPLY;
+			choice.value = (20 + 110 * skill->team) * (0.8f - ammoShare(mate));
+		}
+		if (choice.kind)
+		{
+			choice.value /= 1 + 2 * others(ent, choice.kind, num);
+			put(choices, count, most, &choice);
+		}
+	}
+	// Cabinets on the wall, packs on the floor.
+	for (i = MAX_CLIENTS; i < level.num_entities && (health < 0.6f || ammo < LOW_AMMO); i++)
+	{
+		const gentity_t *thing = &g_entities[i];
+		choice_t        choice;
+		qboolean        heals, loads;
+
+		if (!thing->inuse || !thing->r.linked || !thing->classname)
+		{
+			continue;
+		}
+		heals = !Q_stricmp(thing->classname, "trigger_heal") || (thing->s.eType == ET_ITEM && thing->item && thing->item->giType == IT_HEALTH) ? qtrue : qfalse;
+		loads = !Q_stricmp(thing->classname, "trigger_ammo") || (thing->s.eType == ET_ITEM && thing->item && thing->item->giType == IT_AMMO) ? qtrue : qfalse;
+		if (!heals && !loads)
+		{
+			continue;
+		}
+		Com_Memset(&choice, 0, sizeof(choice));
+		choice.kind  = DO_MEND;
+		choice.exact = qtrue;
+		choice.ent   = choice.target = i;
+		choice.value = MAX(heals ? (0.75f - health) * 170 : 0, loads ? (0.6f - ammo) * 190 : 0) * (0.3f + 0.7f * skill->care);
+		choice.at[0] = (thing->r.absmin[0] + thing->r.absmax[0]) / 2;
+		choice.at[1] = (thing->r.absmin[1] + thing->r.absmax[1]) / 2;
+		choice.at[2] = thing->r.absmin[2] + 2;
+		if (thing->s.eType == ET_ITEM && Distance(choice.at, ent->client->ps.origin) > 1200)
+		{
+			continue;
+		}
+		put(choices, count, most, &choice);
+	}
+	// A mine, when the charge for it is there. The one it has in mind stays the same.
+	if (Mine_Wanted(bot, ent) || (bot->task.kind == DO_MINE && Mine_Holds(bot, ent)))
+	{
+		choice_t choice;
+
+		Com_Memset(&choice, 0, sizeof(choice));
+		choice.kind  = DO_MINE;
+		choice.exact = qtrue;
+		choice.value = 95 * skill->care;
+		VectorCopy(bot->task.at, choice.at);
+		if (bot->task.kind == DO_MINE || (random() < 0.4f && Mine_Choose(ent, choice.at)))
+		{
+			put(choices, count, most, &choice);
+		}
+	}
+	// Someone it lost sight of.
+	if (bot->enemy >= 0 && health > 0.45f && ammo > 0.2f && level.time - bot->sight[bot->enemy].seenTime < skill->memory)
+	{
+		choice_t choice;
+
+		Com_Memset(&choice, 0, sizeof(choice));
+		choice.kind  = DO_HUNT;
+		choice.exact = qtrue;
+		choice.ent   = choice.target = bot->enemy;
+		choice.value = (class == PC_ENGINEER ? 40 : 65) * (0.5f + 0.5f * skill->care);
+		VectorCopy(bot->sight[bot->enemy].at, choice.at);
+		choice.at[2] -= FEET;
+		put(choices, count, most, &choice);
+	}
+}
+
+/// A place from which one sees the aim without standing on it, and that nobody has taken.
+static qboolean lookout(const gentity_t *ent, const objective_t *aim, float nearest, float furthest, vec3_t out)
+{
+	vec3_t middle, eyes;
+	int    i, k, tries;
+
+	VectorAdd(aim->mins, aim->maxs, middle);
+	VectorScale(middle, 0.5f, middle);
+	for (tries = 0; tries < 24; tries++)
+	{
+		const float turn = random() * 2 * M_PI, away = nearest + (furthest - nearest) * random();
+		vec3_t      at, place;
+		trace_t     tr;
+
+		VectorSet(at, middle[0] + cos(turn) * away, middle[1] + sin(turn) * away, aim->mins[2] + (tries % 3) * 60);
+		if (!Nav_Place(botNav, at, 60, place))
+		{
+			continue;
+		}
+		VectorCopy(place, eyes);
+		eyes[2] += 60;
+		trap_Trace(&tr, eyes, NULL, NULL, middle, ent->s.number, CONTENTS_SOLID);
+		if (tr.fraction < 0.8f)
+		{
+			continue;
+		}
+		for (i = 0, k = 0; i < level.maxclients; i++)
+		{
+			if (bots[i].ours && bots[i].alive && &g_entities[i] != ent && Distance(bots[i].task.at, place) < 90)
+			{
+				k++;
+			}
+		}
+		if (!k)
+		{
+			VectorCopy(place, out);
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+qboolean Task_Awaited(int num)
+{
+	return others(&g_entities[num], DO_REVIVE, num) > 0 ? qtrue : qfalse;
+}
+
+qboolean Task_Holds(const bot_t *bot, const gentity_t *ent)
+{
+	const task_t *task = &bot->task;
+	int          i;
+
+	switch (task->kind)
+	{
+	case DO_NOTHING:
+		return qfalse;
+	case DO_REVIVE:
+		return g_entities[task->ent].client->ps.pm_type == PM_DEAD && !(g_entities[task->ent].client->ps.pm_flags & PMF_LIMBO) ? qtrue : qfalse;
+	case DO_HEAL:
+		return g_entities[task->ent].health > 0 && healthShare(&g_entities[task->ent]) < 0.95f && Act_Charged(ent, WP_MEDKIT) ? qtrue : qfalse;
+	case DO_SUPPLY:
+		return g_entities[task->ent].health > 0 && ammoShare(&g_entities[task->ent]) < 0.7f && Act_Charged(ent, WP_AMMO) ? qtrue : qfalse;
+	case DO_MEND:
+		return g_entities[task->ent].inuse && g_entities[task->ent].r.linked && (healthShare(ent) < 0.95f || ammoShare(ent) < 0.8f) ? qtrue : qfalse;
+	case DO_HUNT:
+		return bot->enemy == task->ent ? qtrue : qfalse;
+	case DO_MINE:
+		return Mine_Holds(bot, ent);
+	case DO_COVER:
+	case DO_GUARD:
+		for (i = 0; i < aimCount && aims[i].ent != task->ent; i++)
+		{
+		}
+		return i < aimCount ? qtrue : qfalse;
+	default:
+		for (i = 0; i < aimCount; i++)
+		{
+			if (aims[i].ent == task->ent && aims[i].kind == task->kind && aims[i].team == teamOf(ent))
+			{
+				return qtrue;
+			}
+		}
+		return qfalse;
+	}
+}
+
+qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
+{
+	static navCorner_t way[256];
+	const navWalker_t  who = { Walk_Allowed(ent), 0, 0 };
+	choice_t           choices[TRIED];
+	vec3_t             feet, at = { 0, 0, 0 }, bestAt = { 0, 0, 0 };
+	float              best = 0;
+	int                i, k, whole, count = 0, chosen = -1;
+
+	VectorCopy(ent->client->ps.origin, feet);
+	feet[2] -= FEET;
+	for (i = 0; i < aimCount; i++)
+	{
+		choice_t choice;
+		vec3_t   middle;
+
+		if (!aims[i].spotCount && aims[i].team == teamOf(ent))
+		{
+			continue;
+		}
+		Com_Memset(&choice, 0, sizeof(choice));
+		choice.aim    = &aims[i];
+		choice.ent    = aims[i].ent;
+		choice.target = aims[i].target;
+		choice.value  = worth(ent, &aims[i], &choice.kind);
+		VectorAdd(aims[i].mins, aims[i].maxs, middle);
+		VectorScale(middle, 0.5f, middle);
+		choice.value /= 1 + Distance(middle, feet) / FAR;
+		choice.value *= 0.85f + 0.3f * random(); // no two weigh things quite alike
+		if (bot->task.kind == choice.kind && bot->task.ent == choice.ent)
+		{
+			choice.value *= KEEP;
+		}
+		put(choices, &count, TRIED, &choice);
+	}
+	addNeeds(bot, ent, choices, &count, TRIED);
+
+	for (i = 0; i < count && choices[i].value > best; i++)
+	{
+		const choice_t *choice = &choices[i];
+		float          length  = 0, value;
+		int            tries   = choice->exact || choice->kind == DO_COVER || choice->kind == DO_GUARD ? 1 : choice->aim->spotCount;
+
+		for (k = 0, value = 0; k < tries; k++)
+		{
+			float worthIt;
+
+			if (choice->exact)
+			{
+				VectorCopy(choice->at, at);
+			}
+			else if (choice->kind == DO_COVER || choice->kind == DO_GUARD)
+			{
+				if (bot->task.kind == choice->kind && bot->task.ent == choice->ent && now < bot->task.since + STAY * 2)
+				{
+					VectorCopy(bot->task.at, at);
+				}
+				else if (!lookout(ent, choice->aim, choice->kind == DO_COVER ? 90 : 140, choice->kind == DO_COVER ? 420 : 750, at))
+				{
+					continue;
+				}
+			}
+			else
+			{
+				VectorCopy(choice->aim->spots[k], at);
+			}
+			if (!Nav_Path(botNav, feet, at, &who, way, ARRAY_LEN(way), &whole, &length) || !whole)
+			{
+				continue;
+			}
+			worthIt = choice->value * (1 + Distance(at, feet) / FAR) / (1 + length / FAR);
+			if (choice->exact)
+			{
+				worthIt = choice->value / (1 + length / (FAR * 0.4f)); // a comrade far away is someone else's
+			}
+			if (worthIt > value)
+			{
+				value = worthIt;
+				if (value > best)
+				{
+					best   = value;
+					chosen = i;
+					VectorCopy(at, bestAt);
+				}
+			}
+			if (tries > 1 && value > 0 && random() < 0.5f)
+			{
+				break; // not all to the same corner of it
+			}
+		}
+	}
+	if (chosen < 0)
+	{
+		bot->task.kind = DO_NOTHING;
+		return qfalse;
+	}
+	else
+	{
+		const choice_t *choice = &choices[chosen];
+		const qboolean same    = bot->task.kind == choice->kind && bot->task.ent == choice->ent ? qtrue : qfalse;
+		task_t         *task   = &bot->task;
+
+		if (!same)
+		{
+			Com_Memset(task, 0, sizeof(*task));
+			task->since = now;
+		}
+		task->kind   = choice->kind;
+		task->ent    = choice->ent;
+		task->target = choice->target;
+		task->value  = best;
+		VectorCopy(bestAt, task->at);
+		if (choice->aim)
+		{
+			VectorCopy(choice->aim->mins, task->mins);
+			VectorCopy(choice->aim->maxs, task->maxs);
+			VectorAdd(task->mins, task->maxs, task->watch);
+			VectorScale(task->watch, 0.5f, task->watch);
+		}
+		else
+		{
+			VectorCopy(bestAt, task->watch);
+			task->watch[2] += 24;
+		}
+		task->until = now + (task->kind == DO_GUARD || task->kind == DO_COVER ? STAY : 4000) + rand() % 2000;
+		return qtrue;
+	}
+}

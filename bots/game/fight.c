@@ -1,0 +1,350 @@
+/*
+ * Nostalgia: bots for ET: Legacy
+ * Copyright (C) 2026 Tautvydas Derzinskas
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation, version 3. It comes with NO WARRANTY; see COPYING.txt.
+ */
+/**
+ * @file fight.c
+ * @brief Whom to fight, where to aim, when to fire, with what, and how not to be hit.
+ *
+ * A bot aims with an error that shrinks while it follows a player and grows again when that one turns or hides. How
+ * large it is, and how fast it shrinks, is its skill. The shots themselves spread by the game's own rules.
+ */
+#include "bots.h"
+
+#define LOST        1500  // still on guard for this long after losing sight (ms)
+#define WARY        1400.f // looks round for someone it hears nearer than this
+#define UNSTEADY    0.35f // how slowly the hand drifts, in seconds
+#define LOOK_ROUND  900   // ms, after hearing them
+#define SWITCH      1.35f // another enemy has to matter this much more to change over
+#define SINGLE_SHOT (WEAPON_FIRING_MODE_SEMI_AUTOMATIC | WEAPON_FIRING_MODE_MANUAL)
+
+int Fight_Clip(const gentity_t *ent, weapon_t weapon)
+{
+	return ent->client->ps.ammoclip[GetWeaponTableData(weapon)->clipIndex];
+}
+
+int Fight_Ammo(const gentity_t *ent, weapon_t weapon)
+{
+	return GetWeaponTableData(weapon)->useClip ? ent->client->ps.ammo[GetWeaponTableData(weapon)->ammoIndex] : 0;
+}
+
+weapon_t Fight_Weapon(const gentity_t *ent, float distance)
+{
+	weapon_t best = WP_NONE;
+	float    most = 0;
+	int      w;
+
+	for (w = WP_NONE + 1; w < WP_NUM_WEAPONS; w++)
+	{
+		const weaponTable_t *table = GetWeaponTableData(w);
+		float               value  = 0;
+
+		if (!COM_BitCheck(ent->client->ps.weapons, w) || (table->type & (WEAPON_TYPE_SCOPED | WEAPON_TYPE_SET)))
+		{
+			continue;
+		}
+		if (table->type & WEAPON_TYPE_MELEE)
+		{
+			value = 1;
+		}
+		else if (!(table->type & (WEAPON_TYPE_PISTOL | WEAPON_TYPE_SMG | WEAPON_TYPE_RIFLE | WEAPON_TYPE_MG)) || Fight_Clip(ent, w) + Fight_Ammo(ent, w) <= 0)
+		{
+			continue;
+		}
+		else
+		{
+			value = table->type & WEAPON_TYPE_SMG ? (distance < 1300 ? 100 : 70) : table->type & WEAPON_TYPE_RIFLE ? (distance < 500 ? 60 : 90) : table->type & WEAPON_TYPE_MG ? 45 : 40;
+			if (!Fight_Clip(ent, w))
+			{
+				value *= distance < 700 ? 0.3f : 0.7f; // no time to reload with someone this close
+			}
+			if (w == ent->client->ps.weapon)
+			{
+				value += 5;
+			}
+		}
+		if (value > most)
+		{
+			most = value;
+			best = w;
+		}
+	}
+	return best;
+}
+
+/// How much an enemy in sight matters.
+static float threat(const bot_t *bot, const gentity_t *ent, int num, int now)
+{
+	const gentity_t *other   = &g_entities[num];
+	const float     distance = Distance(ent->client->ps.origin, other->client->ps.origin);
+	float           value    = 1000 / (distance + 300);
+
+	if (ent->client->lasthurt_client == num && now - bot->hurtTime < 3000)
+	{
+		value *= 1.6f;
+	}
+	if (other->client->ps.powerups[PW_REDFLAG] || other->client->ps.powerups[PW_BLUEFLAG])
+	{
+		value *= 2.5f; // carries what we want back
+	}
+	if (other->health < 50)
+	{
+		value *= 1.2f;
+	}
+	return num == bot->enemy ? value * SWITCH : value;
+}
+
+static void chooseEnemy(bot_t *bot, const gentity_t *ent, int now)
+{
+	const skill_t *skill = Skill_Get(bot->level);
+	int           i, best = -1;
+	float         most = 0;
+
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const int num = level.sortedClients[i];
+
+		if (bot->sight[num].sees)
+		{
+			const float value = threat(bot, ent, num, now);
+
+			if (value > most)
+			{
+				most = value;
+				best = num;
+			}
+		}
+	}
+	if (best < 0 && bot->enemy >= 0 && bot->sight[bot->enemy].seenTime && now - bot->sight[bot->enemy].seenTime < skill->memory)
+	{
+		return; // keeps the one it lost in mind
+	}
+	if (best != bot->enemy)
+	{
+		bot->enemy     = best;
+		bot->enemyTime = now;
+		bot->aimTime   = now;
+		bot->forHead   = random() < skill->head ? qtrue : qfalse;
+	}
+}
+
+/// Nobody of its own side is in the line of fire, and nothing solid.
+static qboolean mayFire(const bot_t *bot, const gentity_t *ent, const gentity_t *other, const vec3_t eyes, float distance)
+{
+	vec3_t    angles, forward, end;
+	trace_t   tr;
+	gentity_t *hit;
+
+	VectorSet(angles, bot->look.pitch, bot->look.yaw, 0);
+	AngleVectors(angles, forward, NULL, NULL);
+	VectorMA(eyes, distance + 100, forward, end);
+	trap_Trace(&tr, eyes, NULL, NULL, end, ent->s.number, MASK_SHOT);
+	hit = &g_entities[tr.entityNum];
+	if (tr.entityNum < MAX_CLIENTS)
+	{
+		return hit->client->sess.sessionTeam != ent->client->sess.sessionTeam || hit->health <= 0 ? qtrue : qfalse;
+	}
+	return hit == other || tr.fraction * (distance + 100) > distance - 80 ? qtrue : qfalse;
+}
+
+/// Lets the hand drift: two numbers that wander around 0, about 1 large.
+static void drift(look_t *look, float seconds)
+{
+	const float keep = seconds / UNSTEADY, push = (float)sqrt(2 * keep);
+	int         i;
+
+	for (i = 0; i < 2; i++)
+	{
+		look->noise[i] += -look->noise[i] * keep + push * (crandom() + crandom() + crandom());
+	}
+}
+
+static void aim(bot_t *bot, const gentity_t *ent, const vec3_t eyes, usercmd_t *cmd, int now)
+{
+	const skill_t *skill = Skill_Get(bot->level);
+	const sight_t *sight = &bot->sight[bot->enemy];
+	gentity_t     *other = &g_entities[bot->enemy];
+	const float   since  = (now - bot->aimTime) / 1000.f;
+	vec3_t        at, way, across;
+	float         distance, error, sideways, off, wide;
+	qboolean      single;
+
+	// Where that one must be by now, going by the last look.
+	VectorMA(sight->at, MIN(0.4f, (now - sight->seenTime) / 1000.f), sight->speed, at);
+	at[2]   += other->client->ps.viewheight + (bot->forHead && sight->head ? 2 : other->client->ps.eFlags & EF_PRONE ? -4 : -20);
+	VectorSubtract(at, eyes, way);
+	distance = VectorNormalize(way);
+
+	// Someone who runs across is harder to follow than one who comes nearer.
+	VectorMA(sight->speed, -DotProduct(sight->speed, way), way, across);
+	sideways = RAD2DEG(VectorLength(across) / MAX(distance, 100));
+	error    = skill->rest + (skill->error - skill->rest) * (float)exp(-skill->settle * since) + sideways * 0.05f * skill->rest;
+	Look_At(&bot->look, eyes, at, 1);
+	bot->look.wantYaw   += error * bot->look.noise[0];
+	bot->look.wantPitch += error * bot->look.noise[1] * 0.6f;
+
+	if (now < bot->pauseUntil || !sight->sees)
+	{
+		return;
+	}
+	off  = Look_Off(&bot->look, eyes, at);
+	wide = RAD2DEG(atan2(18, distance)) + 0.4f + 2.5f * (1 - skill->care);
+	if (off > wide || !mayFire(bot, ent, other, eyes, distance))
+	{
+		return;
+	}
+	if (now >= bot->burstUntil)
+	{
+		// Short bursts at a distance: the spread grows with every shot.
+		if (bot->burstUntil && distance > 500 && now - bot->burstUntil < 200)
+		{
+			bot->pauseUntil = now + 150 + (int)(250 * random() * MIN(1, distance / 1500));
+			bot->burstUntil = 0;
+			return;
+		}
+		bot->burstUntil = now + (distance > 1200 ? 250 : distance > 500 ? 500 : 1500) + rand() % 200;
+	}
+	single = GetWeaponTableData(ent->client->ps.weapon)->firingMode & SINGLE_SHOT ? qtrue : qfalse;
+	if (!single || !(ent->client->buttons & BUTTON_ATTACK))
+	{
+		cmd->buttons |= BUTTON_ATTACK;
+	}
+}
+
+static void takeWeapon(const bot_t *bot, const gentity_t *ent, qboolean fighting, usercmd_t *cmd, int now)
+{
+	const skill_t  *skill = Skill_Get(bot->level);
+	const float    distance = bot->enemy >= 0 ? Distance(ent->client->ps.origin, bot->sight[bot->enemy].at) : 800;
+	const weapon_t weapon   = Fight_Weapon(ent, fighting ? distance : 1000);
+
+	if (weapon == WP_NONE)
+	{
+		return;
+	}
+	cmd->weapon = weapon;
+	if (weapon == ent->client->ps.weapon && GetWeaponTableData(weapon)->useClip && Fight_Ammo(ent, weapon) > 0 && ent->client->ps.weaponstate == WEAPON_READY)
+	{
+		const int clip = Fight_Clip(ent, weapon), full = GetWeaponTableData(weapon)->maxClip;
+
+		// The careful reload whenever nobody is about, the others when the last round is gone.
+		if (!clip || (!fighting && clip < full * (0.2f + 0.6f * skill->care)))
+		{
+			cmd->wbuttons |= WBUTTON_RELOAD;
+		}
+	}
+}
+
+/// Looks where it heard someone, or was told of someone, if that is not behind a wall right beside it.
+static qboolean lookRound(bot_t *bot, const gentity_t *ent, const vec3_t eyes, int now)
+{
+	const skill_t *skill   = Skill_Get(bot->level);
+	float         nearest = WARY * (0.3f + 0.7f * skill->care);
+	int           i, who = -1;
+	trace_t       tr;
+
+	if (!bot->walk.going && bot->task.kind != DO_GUARD && bot->task.kind != DO_COVER && bot->task.kind != DO_RIDE)
+	{
+		return qfalse; // has its hands full
+	}
+	for (i = 0; i < level.maxclients; i++)
+	{
+		const sight_t *sight = &bot->sight[i];
+
+		if (sight->heardTime && sight->seenTime && now - sight->heardTime < LOOK_ROUND && Distance(sight->at, eyes) < nearest)
+		{
+			nearest = Distance(sight->at, eyes);
+			who     = i;
+		}
+	}
+	if (who < 0)
+	{
+		return qfalse;
+	}
+	trap_Trace(&tr, eyes, NULL, NULL, bot->sight[who].at, ent->s.number, CONTENTS_SOLID);
+	if (tr.fraction * nearest < 200)
+	{
+		return qfalse;
+	}
+	Look_At(&bot->look, eyes, bot->sight[who].at, 0.6f);
+	return qtrue;
+}
+
+qboolean Fight_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
+{
+	vec3_t   eyes;
+	qboolean fighting;
+
+	chooseEnemy(bot, ent, now);
+	drift(&bot->look, (level.time - level.previousTime) / 1000.f);
+	See_Eyes(ent, eyes);
+	fighting = bot->enemy >= 0 && now - bot->sight[bot->enemy].seenTime < LOST ? qtrue : qfalse;
+	if (bot->enemy >= 0 && !bot->sight[bot->enemy].sees && now - bot->sight[bot->enemy].seenTime > 250)
+	{
+		bot->aimTime = now; // has to find its aim again
+	}
+	takeWeapon(bot, ent, fighting, cmd, now);
+	if (fighting)
+	{
+		aim(bot, ent, eyes, cmd, now);
+	}
+	else if (now - bot->hurtTime < 1200)
+	{
+		vec3_t at;
+
+		VectorCopy(bot->hurtFrom, at);
+		at[2] += 20;
+		Look_At(&bot->look, eyes, at, 0.8f);
+		return qtrue;
+	}
+	else
+	{
+		return lookRound(bot, ent, eyes, now);
+	}
+	return fighting;
+}
+
+void Fight_Dodge(bot_t *bot, const gentity_t *ent, vec3_t dir, int now)
+{
+	const skill_t *skill = Skill_Get(bot->level);
+	vec3_t        feet, way, side, to;
+	float         distance;
+
+	if (bot->enemy < 0 || !bot->sight[bot->enemy].sees)
+	{
+		return;
+	}
+	VectorCopy(ent->client->ps.origin, feet);
+	feet[2] -= FEET;
+	VectorSubtract(bot->sight[bot->enemy].at, ent->client->ps.origin, way);
+	way[2]   = 0;
+	distance = VectorNormalize(way);
+	VectorSet(side, -way[1], way[0], 0);
+	if (now >= bot->dodgeUntil)
+	{
+		// To and fro, never in a rhythm. Now and then it stands still, for a better aim; more so far away.
+		bot->dodgeSide  = random() > skill->dodge * (distance > 1200 ? 0.6f : 1) ? 0 : random() < 0.5f ? -1 : 1;
+		bot->dodgeUntil = now + 250 + (int)(700 * random());
+	}
+	if (bot->dodgeSide != 0)
+	{
+		VectorMA(feet, 40 * bot->dodgeSide, side, to);
+		if (!Nav_Straight(botNav, feet, to, NAV_WALK))
+		{
+			bot->dodgeSide = -bot->dodgeSide;
+			VectorMA(feet, 40 * bot->dodgeSide, side, to);
+			if (!Nav_Straight(botNav, feet, to, NAV_WALK))
+			{
+				bot->dodgeSide = 0;
+			}
+		}
+		VectorMA(dir, 1.3f * bot->dodgeSide, side, dir);
+		VectorNormalize(dir);
+	}
+	else if (distance > 350)
+	{
+		VectorClear(dir); // holds still
+	}
+}
