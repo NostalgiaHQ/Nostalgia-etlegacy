@@ -17,7 +17,8 @@ rules of its Arcade mode**, on the client and the server. `misc/clean-check.sh` 
 ## What is changed
 
 **A server runs upstream's code.** Every change in what it is built from is inside `#ifdef __EMSCRIPTEN__`, and
-`misc/server-check.sh` fails when one is not. The browser's own code is in `web/`, and everything the player sees comes
+`misc/server-check.sh` fails when one is not. Our bots are the one addition: files of their own in `bots/`, built in with
+`-DFEATURE_BOTS=ON`, which change no line of the game. The browser's own code is in `web/`, and everything the player sees comes
 from upstream's code: `src/cgame`, `src/ui`, `src/renderer` and `src/renderercommon` are upstream's (`src/ui` but for the
 return value of one function). Keep it so: mend what the browser needs in `web/`.
 
@@ -34,6 +35,26 @@ return value of one function). Keep it so: mend what the browser needs in `web/`
 | `src/qcommon/common.c` | In the browser the page's clock paces the game, memory is smaller, and the page may start the game with up to 96 commands. A server takes 32, as upstream's: give it a settings file. |
 | `src/sdl/sdl_glimp.c`, `sdl_input.c` | The renderer's own program does the brightness, so `r_gamma` works at once. The page locks and frees the mouse. |
 | `cmake/ETLSetupFeatures.cmake` | `-DWEB_CJSON=ON` builds a server with the browser client's copy of cJSON. |
+
+## The bots
+
+Written from nothing for Nostalgia. **Nothing in `bots/` comes from Omni-Bot**, which has no licence: no code, script or
+waypoint file. Build with `-DFEATURE_OMNIBOT=OFF`, so that its interface in `vendor/Omnibot` is not built in either.
+
+| Where | What |
+|---|---|
+| `bots/bots.cmake` | Adds the bots to the game's library, and calls the game's own `vmMain` `G_vmMain`. |
+| `bots/game/entry.c` | The library's entry point: passes everything on to the game, and gives the bots their turn. |
+| `bots/game/bots.c` | Adds and removes bots, and tells the way finder what stands, what fell and what was built. |
+| `bots/game/walk.c` | Walks along a way: corners, doors, water, other players, getting free. |
+| `bots/nav/map.cpp` | Reads the solids of a map file. |
+| `bots/nav/mesh.cpp` | Makes the navigation mesh in squares, on a thread of its own when a map starts. A square is made again when something in it changes. |
+| `bots/nav/nav.h` | What the game may ask: a place to stand, a way, a straight line. |
+| `bots/tools/navtool.cpp` | The same without a game: checks a map file and draws its mesh and a way (`cmake --build . --target navtool`). |
+| `bots/third_party/recastnavigation` | Recast and Detour 1.6.0 (commit 6dc1667f), unchanged, zlib licence. |
+
+Settings, for testing so far: `bots_count`, `bots_team` (`axis`, `allies`, or empty for even teams), `bots_goal` (a name from
+the map, `x y z`, or `anywhere`), `bots_report 1`.
 
 ## Building
 

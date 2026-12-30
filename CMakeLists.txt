@@ -227,6 +227,7 @@ endif(BUILD_SERVER)
 
 if(BUILD_MOD)
 	include(cmake/ETLBuildMod.cmake)
+	include(bots/bots.cmake)
 endif(BUILD_MOD)
 
 if(EMSCRIPTEN AND BUILD_CLIENT AND BUILD_CLIENT_MOD)
