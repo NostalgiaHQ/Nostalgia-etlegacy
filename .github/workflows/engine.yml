@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# A run by hand takes the place of the one its push started.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   UPSTREAM: v2.86.2
   FLAGS: >-
@@ -178,8 +183,8 @@ jobs:
           test -f build-web/etjs.js
           test -f build-web/etjs.wasm
           sh misc/clean-check.sh "$PWD/build-web/etjs.js" "$PWD/build-web/etjs.wasm"
-          cp COPYING.txt build-web/
-          tar -czf etlegacy-web.tar.gz -C build-web etjs.js etjs.wasm COPYING.txt
+          cp COPYING.txt THIRD-PARTY.txt build-web/
+          tar -czf etlegacy-web.tar.gz -C build-web etjs.js etjs.wasm COPYING.txt THIRD-PARTY.txt
       - uses: actions/upload-artifact@v7
         with: { name: files-web, path: etlegacy-web.tar.gz, if-no-files-found: error }
 
@@ -210,7 +215,7 @@ jobs:
           for system in linux-x64 macos windows-x64; do
             out=out/$system
             mkdir -p "$out/legacy"
-            cp parts/parts-$system/etlded* COPYING.txt "$out/"
+            cp parts/parts-$system/etlded* COPYING.txt THIRD-PARTY.txt "$out/"
             cp parts/parts-$system/qagame* "parts/parts-linux-x64/legacy_$VERSION.pk3" "$out/legacy/"
             chmod 755 "$out"/etlded* # artifacts lose the mode
             tar --owner=0 --group=0 -czf "files/etlded-$system.tar.gz" -C "$out" .
@@ -218,6 +223,31 @@ jobs:
           ls -l files
       - uses: actions/upload-artifact@v7
         with: { name: files-servers, path: files, if-no-files-found: error }
+
+  # By hand only: each run fetches the game's files, 276 MB, from Splash Damage.
+  live:
+    name: Live server (${{ matrix.name }})
+    if: github.event_name == 'workflow_dispatch'
+    needs: package
+    runs-on: ${{ matrix.os }}
+    # Linux runs in the image Nostalgia's own is made from.
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04, container: 'node:24-trixie-slim' }
+          - { name: macos, os: macos-15, container: '' }
+          - { name: windows-x64, os: windows-2022, container: '' }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        if: matrix.container == ''
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v8
+        with: { name: files-servers, path: files }
+      - name: Start it, play, change the map, stop it
+        run: node .github/live-server.ts files/etlded-${{ matrix.name }}.tar.gz live
 
   release:
     name: Release

@@ -72,3 +72,5 @@ itself), `bots_peace 1` (nobody shoots) and `bots_report` (1 tells what they do,
   for the check of `sv_pure`.
 - On GitHub: `.github/workflows/engine.yml` builds the server for Linux x64, macOS and Windows x64, one pack with every
   system's client libraries, and the browser client, all from one commit. A tag `engine-<yyyy-mm-dd>` publishes them.
+  Started by hand it also plays: `.github/live-server.ts` fetches the game's files, runs a server with bots on each system,
+  changes the map and stops it.
