@@ -139,7 +139,6 @@ static GLboolean textureOn[UNITS];
 static GLenum    textureEnv[UNITS] = { GL_MODULATE, GL_MODULATE };
 static GLboolean alphaTestOn, fogOn, clipOn;
 static GLenum    alphaFunc = GL_ALWAYS;
-static GLfloat   alphaRef;
 static GLenum    fogMode     = GL_EXP;
 static GLfloat   fogColor[4], fogDensity = 1, fogStart, fogEnd = 1;
 static GLfloat   clipPlane[4]; ///< in front of the eye, not of the world
@@ -210,7 +209,6 @@ void FF_TexEnvf(GLenum target, GLenum name, GLfloat value)
 void FF_AlphaFunc(GLenum func, GLfloat ref)
 {
 	alphaFunc = func;
-	alphaRef  = ref;
 }
 
 void FF_ClipPlane(GLenum plane, const double *equation)

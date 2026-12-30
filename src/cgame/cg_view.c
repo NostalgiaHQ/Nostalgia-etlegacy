@@ -35,13 +35,6 @@
 
 #include "cg_local.h"
 
-#ifdef __EMSCRIPTEN__
-/* Dead-camera input must remain independent of the predicted player state.
- * Otherwise orbiting the wounded player also rotates the rendered body. */
-static vec3_t   etjsDeadViewAngles;
-static qboolean etjsDeadViewValid;
-#endif
-
 /*
 =============================================================================
 
@@ -338,29 +331,15 @@ void CG_OffsetThirdPersonView(void)
 	vec3_t        focusPoint;
 	float         focusDist;
 	float         forwardScale, sideScale;
-#ifdef __EMSCRIPTEN__
-	qboolean      etjsDeadFreeLook = (cg.predictedPlayerState.stats[STAT_HEALTH] <= 0
-	                                 && !(cg.predictedPlayerState.pm_flags & PMF_LIMBO));
-#endif
 
 	cg.refdef_current->vieworg[2] += cg.predictedPlayerState.viewheight;
 
 	VectorCopy(cg.refdefViewAngles, focusAngles);
-#ifdef __EMSCRIPTEN__
-	if (etjsDeadFreeLook && etjsDeadViewValid)
-	{
-		VectorCopy(etjsDeadViewAngles, focusAngles);
-		VectorCopy(etjsDeadViewAngles, cg.refdefViewAngles);
-	}
-#endif
 
 	// If dead, look at medic or allow freelook if none in range
 	if (cg.predictedPlayerState.stats[STAT_HEALTH] <= 0
 	    && !(cg.predictedPlayerState.pm_flags & PMF_LIMBO))
 	{
-	#ifdef __EMSCRIPTEN__
-		/* Browser players retain mouse freelook while waiting to tap out. */
-	#else
 		// Force yaw to 0 if we're tracking a medic
 		if (cg.snap->ps.viewlocked != VIEWLOCK_MEDIC)
 		{
@@ -368,14 +347,9 @@ void CG_OffsetThirdPersonView(void)
 			focusAngles[YAW]         = SHORT2ANGLE(cg.predictedPlayerState.stats[STAT_DEAD_YAW]);
 			cg.refdefViewAngles[YAW] = SHORT2ANGLE(cg.predictedPlayerState.stats[STAT_DEAD_YAW]);
 		}
-	#endif
 	}
 
-	if (focusAngles[PITCH] > 45
-#ifdef __EMSCRIPTEN__
-	    && !etjsDeadFreeLook
-#endif
-	    )
+	if (focusAngles[PITCH] > 45)
 	{
 		focusAngles[PITCH] = 45;        // don't go too far overhead
 	}
@@ -393,12 +367,7 @@ void CG_OffsetThirdPersonView(void)
 	VectorCopy(cg.refdef_current->vieworg, view);
 
 	view[2]                    += 8;
-#ifdef __EMSCRIPTEN__
-	if (!etjsDeadFreeLook)
-#endif
-	{
-		cg.refdefViewAngles[PITCH] *= 0.5;
-	}
+	cg.refdefViewAngles[PITCH] *= 0.5;
 
 	AngleVectors(cg.refdefViewAngles, forward, right, up);
 
@@ -1258,16 +1227,8 @@ static int CG_CalcFov(void)
 	// allow freelook when dead until we tap out into limbo
 	if (cg.snap->ps.pm_type == PM_FREEZE || (cg.snap->ps.pm_type == PM_DEAD && (cg.snap->ps.pm_flags & PMF_LIMBO)) || (cg.snap->ps.pm_flags & PMF_TIME_LOCKPLAYER))
 	{
-#ifdef __EMSCRIPTEN__
-		/* Spawn lock must not zero mouse look in the browser client. */
-		if (cg.zoomSensitivity == 0.f)
-		{
-			cg.zoomSensitivity = 1.f;
-		}
-#else
 		// No movement for pauses
 		cg.zoomSensitivity = 0;
-#endif
 	}
 	else if (!cg.zoomedBinoc)
 	{
@@ -2512,7 +2473,6 @@ static void CG_PlayAnnouncement()
 	CG_PlayReinforcementWarning();
 }
 
-
 /**
  * @brief Generates and draws a game scene and status information at the given time.
  * @param[in] serverTime
@@ -2523,33 +2483,6 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 #ifdef DEBUGTIME_ENABLED
 	int dbgTime = trap_Milliseconds(), elapsed;
 	int dbgCnt = 0;
-#endif
-#ifdef __EMSCRIPTEN__
-	static int etjsFrameLog;
-	etjsFrameLog++;
-#endif
-
-#ifdef __EMSCRIPTEN__
-	{
-		int ow = cgs.glconfig.vidWidth;
-		int oh = cgs.glconfig.vidHeight;
-
-		trap_GetGlconfig(&cgs.glconfig);
-		if (cgs.glconfig.vidWidth != ow || cgs.glconfig.vidHeight != oh)
-		{
-			cgs.screenXScale = (float)cgs.glconfig.vidWidth / 640.0f;
-			cgs.screenYScale = (float)cgs.glconfig.vidHeight / 480.0f;
-			cgs.glconfig.windowAspect =
-				(float)cgs.glconfig.vidWidth / (float)cgs.glconfig.vidHeight;
-			cgs.adr43       = cgs.glconfig.windowAspect * RPRATIO43;
-			cgs.r43da       = RATIO43 * 1.0f / cgs.glconfig.windowAspect;
-			cgs.wideXoffset = (cgs.glconfig.windowAspect > RATIO43)
-				? (640.0f * cgs.adr43 - 640.0f) * 0.5f : 0.0f;
-			cgDC.xscale     = cgs.screenXScale;
-			cgDC.yscale     = cgs.screenYScale;
-			CG_InvalidateHudPositions();
-		}
-	}
 #endif
 
 	cg.oldTime                  = cg.time;
@@ -2587,11 +2520,7 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 	// pacifier, don't even try to read snapshots
 	if (cg.infoScreenText[0] != 0)
 	{
-#ifdef __EMSCRIPTEN__
-		CG_DrawActive();
-#else
 		CG_DrawInformation(qfalse);
-#endif
 		return;
 	}
 
@@ -2610,15 +2539,6 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 	// set up cg.snap and possibly cg.nextSnap
 	CG_ProcessSnapshots();
 
-#ifdef __EMSCRIPTEN__
-	/* The page owns browser pointer lock.  Publish intermission explicitly so
-	 * it can release the gameplay mouse as soon as the debrief starts. */
-	trap_Cvar_Set("etjs_intermission",
-	              (cg.snap && cg.snap->ps.pm_type == PM_INTERMISSION) ? "1" : "0");
-	trap_Cvar_Set("etjs_dead",
-	              (cg.snap && cg.snap->ps.stats[STAT_HEALTH] <= 0) ? "1" : "0");
-#endif
-
 	DEBUGTIME
 
 	// demo rewind happened, fix time based effects
@@ -2636,16 +2556,7 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 	// we can draw is the information screen
 	if (!cg.snap || (cg.snap->snapFlags & SNAPFLAG_NOT_ACTIVE))
 	{
-#ifdef __EMSCRIPTEN__
-		if (etjsFrameLog <= 5)
-		{
-			CG_DPrintf("ETJS frame %d waiting for snap (%p flags=%d)\n",
-			          etjsFrameLog, (void *)cg.snap, cg.snap ? cg.snap->snapFlags : -1);
-		}
-		CG_DrawActive();
-#else
 		CG_DrawInformation(qfalse);
-#endif
 		return;
 	}
 
@@ -2696,64 +2607,6 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 
 	// update cg.predictedPlayerState
 	CG_PredictPlayerState();
-#ifdef __EMSCRIPTEN__
-	{
-		int       cmdNum = trap_GetCurrentCmdNumber();
-		usercmd_t ucmd;
-		static qboolean etjsWasDead;
-		qboolean etjsDead = cg.predictedPlayerState.stats[STAT_HEALTH] <= 0
-		                    && !(cg.predictedPlayerState.pm_flags & PMF_LIMBO);
-		qboolean etjsJustRespawned = etjsWasDead && !etjsDead;
-
-		if (etjsJustRespawned)
-		{
-			/* CL_FinishMove consumes this before encoding the next usercmd. */
-			trap_Cvar_Set("etjs_resetlook", "1");
-			etjsDeadViewValid = qfalse;
-		}
-		etjsWasDead = etjsDead;
-
-		if (trap_GetUserCmd(cmdNum, &ucmd)
-		    && !(cg.snap->ps.pm_flags & PMF_FOLLOW)
-		    && !cg.showGameView)
-		{
-			static int angLog;
-
-			/* usercmd angles are relative to the server-provided delta_angles.
-			 * Rendering the raw command made the camera disagree with pmove: the
-			 * keys stayed orthogonal, but every direction was rotated on screen. */
-			float commandYaw = SHORT2ANGLE(
-				ucmd.angles[YAW] + cg.predictedPlayerState.delta_angles[YAW]);
-			float commandPitch = AngleNormalize180(SHORT2ANGLE(
-				ucmd.angles[PITCH] + cg.predictedPlayerState.delta_angles[PITCH]));
-
-			if (etjsDead)
-			{
-				/* Orbit the camera without changing the entity angles used to draw
-				 * the body or sent back through client prediction. */
-				VectorCopy(cg.predictedPlayerState.viewangles, etjsDeadViewAngles);
-				etjsDeadViewAngles[YAW]   = commandYaw;
-				etjsDeadViewAngles[PITCH] = commandPitch;
-				etjsDeadViewValid         = qtrue;
-			}
-			else
-			{
-				cg.predictedPlayerState.viewangles[YAW]   = commandYaw;
-				cg.predictedPlayerState.viewangles[PITCH] =
-					etjsJustRespawned ? 0.f : commandPitch;
-				etjsDeadViewValid = qfalse;
-			}
-			trap_Cvar_Set("etjs_viewyaw", va("%d", (int)cg.predictedPlayerState.viewangles[YAW]));
-			if (angLog < 12)
-			{
-				CG_DPrintf("ETJS predangles yaw=%.1f pitch=%.1f\n",
-				          cg.predictedPlayerState.viewangles[YAW],
-				          cg.predictedPlayerState.viewangles[PITCH]);
-				angLog++;
-			}
-		}
-	}
-#endif
 
 	DEBUGTIME
 
@@ -2793,20 +2646,6 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 		// build cg.refdef
 		inwater = CG_CalcViewValues();
 		CG_SetupFrustum();
-#ifdef __EMSCRIPTEN__
-		if (cg.clientFrame < 64 || (cg.clientFrame & 15) == 0)
-		{
-			CG_DPrintf("ETJS view team=%d pm=%d org=%.0f %.0f %.0f yaw=%.1f frame=%d fl=%d\n",
-			          cg.snap ? cgs.clientinfo[cg.clientNum].team : -1,
-			          cg.snap ? cg.snap->ps.pm_type : -1,
-			          cg.refdef.vieworg[0], cg.refdef.vieworg[1], cg.refdef.vieworg[2],
-			          cg.refdefViewAngles[YAW],
-			          cg.clientFrame,
-			          cg.snap ? cg.snap->ps.pm_flags : -1);
-			trap_Cvar_Set("etjs_ox", va("%d", (int)cg.refdef.vieworg[0]));
-			trap_Cvar_Set("etjs_oy", va("%d", (int)cg.refdef.vieworg[1]));
-		}
-#endif
 
 		DEBUGTIME
 
@@ -2854,12 +2693,6 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 		// build the render lists
 		if (!cg.hyperspace)
 		{
-#ifdef __EMSCRIPTEN__
-			if (etjsFrameLog <= 8)
-			{
-				CG_DPrintf("ETJS frame %d after CalcView before ents\n", etjsFrameLog);
-			}
-#endif
 			CG_AddPacketEntities();         // after calcViewValues, so predicted player state is correct
 			CG_AddMarks();
 
@@ -2948,21 +2781,7 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 		trap_SetClientLerpOrigin(cg.refdef.vieworg[0], cg.refdef.vieworg[1], cg.refdef.vieworg[2]);
 
 		// actually issue the rendering calls
-#ifdef __EMSCRIPTEN__
-		if (etjsFrameLog <= 5)
-		{
-			CG_DPrintf("ETJS frame %d before DrawActive showGameView=%d team=%d\n",
-			          etjsFrameLog, (int)cg.showGameView,
-			          cg.snap ? cgs.clientinfo[cg.clientNum].team : -1);
-		}
-#endif
 		CG_DrawActive();
-#ifdef __EMSCRIPTEN__
-		if (etjsFrameLog <= 5)
-		{
-			CG_DPrintf("ETJS frame %d after DrawActive\n", etjsFrameLog);
-		}
-#endif
 
 		DEBUGTIME
 

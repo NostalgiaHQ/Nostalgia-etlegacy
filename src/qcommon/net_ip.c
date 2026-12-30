@@ -742,6 +742,34 @@ qboolean NET_IsLocalAddressString(const char *address)
 
 //=============================================================================
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+
+// The page carries the packets: over WebTransport datagrams to a bridge beside the server, which passes them on as
+// UDP. The server is always at this address, whatever the page connects through, and nothing is sent anywhere else.
+#define WEB_SERVER_IP { 192, 0, 2, 1 }
+#define WEB_SERVER_PORT 27960
+
+EM_JS(void, Web_SendPacket, (const void *data, int length), {
+	if (Module.netSend) Module.netSend(HEAPU8.subarray(data, data + length));
+});
+
+// Copies the next waiting packet to `data` and returns its length, or 0 when none waits.
+EM_JS(int, Web_GetPacket, (void *data, int max), {
+	return Module.netRecv ? Module.netRecv(HEAPU8, data, max) : 0;
+});
+
+static void Web_ServerAddress(netadr_t *address)
+{
+	static const byte ip[4] = WEB_SERVER_IP;
+
+	Com_Memset(address, 0, sizeof(*address));
+	address->type = NA_IP;
+	address->port = BigShort(WEB_SERVER_PORT);
+	Com_Memcpy(address->ip, ip, sizeof(ip));
+}
+#endif
+
 /**
  * @brief Receive one packet
  * @param[in,out] net_from
@@ -755,6 +783,18 @@ qboolean NET_GetPacket(netadr_t *net_from, msg_t *net_message, fd_set *fdr)
 	struct sockaddr_storage from;
 	socklen_t               fromlen;
 	int                     err;
+
+#ifdef __EMSCRIPTEN__
+	ret = Web_GetPacket(net_message->data, net_message->maxsize);
+	if (ret <= 0 || ret >= net_message->maxsize)
+	{
+		return qfalse;
+	}
+	Web_ServerAddress(net_from);
+	net_message->readcount = 0;
+	net_message->cursize   = ret;
+	return qtrue;
+#endif
 
 	if (ip_socket != INVALID_SOCKET && FD_ISSET(ip_socket, fdr))
 	{
@@ -893,6 +933,19 @@ void Sys_SendPacket(int length, const void *data, const netadr_t *to)
 	{
 		Com_Error(ERR_FATAL, "Sys_SendPacket: bad address type");
 	}
+
+#ifdef __EMSCRIPTEN__
+	{
+		netadr_t server;
+
+		Web_ServerAddress(&server);
+		if (NET_CompareAdr(to, &server))
+		{
+			Web_SendPacket(data, length);
+		}
+		return;
+	}
+#endif
 
 	if ((ip_socket == INVALID_SOCKET && to->type == NA_IP) ||
 	    (ip_socket == INVALID_SOCKET && to->type == NA_BROADCAST))
@@ -2022,6 +2075,7 @@ static void NET_Config(qboolean enableNetworking)
 
 	if (start)
 	{
+#ifndef __EMSCRIPTEN__
 		if (net_enabled->integer)
 		{
 			NET_OpenIP();
@@ -2029,6 +2083,7 @@ static void NET_Config(qboolean enableNetworking)
 			NET_SetMulticast6();
 #endif
 		}
+#endif
 		Com_Printf("Network initialized\n");
 	}
 }
@@ -2146,6 +2201,11 @@ void NET_Sleep(int64_t usec)
 	}
 
 	FD_ZERO(&fdset);
+
+#ifdef __EMSCRIPTEN__
+	NET_Event(&fdset);
+	return;
+#endif
 
 	if (ip_socket != INVALID_SOCKET)
 	{

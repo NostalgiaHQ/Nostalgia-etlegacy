@@ -1513,11 +1513,10 @@ script_t *LoadScriptFile(const char *filename)
 	length = botimport.FS_FOpenFile(pathname, &fp, FS_READ);
 	if (!fp)
 	{
-#ifdef __EMSCRIPTEN__
-		botimport.Print(PRT_WARNING, "LoadScriptFile: File %s not found\n", pathname);
-#endif
+		//botimport.Print(PRT_WARNING, "LoadScriptFile: File %s not found!\n", pathname);
 		return NULL;
 	}
+
 	buffer = GetClearedMemory(sizeof(script_t) + (unsigned int)length + 1);
 	script = (script_t *) buffer;
 	Com_Memset(script, 0, sizeof(script_t));

@@ -16,10 +16,7 @@ add_library(os_libraries INTERFACE)
 # Always treat implicit function declarations as hard errors in C code.
 include(CheckCCompilerFlag)
 if(EMSCRIPTEN)
-	# Emscripten's compiler accepts this Clang diagnostic, but CMake 3.28's
-	# try-compile cannot link the flag probe with current emcc. Apply the known
-	# compile-only flag directly; the wasm build relaxes it during bring-up in
-	# the top-level CMakeLists after platform setup.
+	# CMake's probe for this flag can't link with emcc, so it is set without asking.
 	set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Werror=implicit-function-declaration")
 elseif(MSVC)
 	check_c_compiler_flag("/we4013" SUPPORT_ERROR_IMPLICIT_FUNCTION_DECLARATION)

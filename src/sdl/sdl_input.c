@@ -637,6 +637,9 @@ static void IN_GobbleMotionEvents(void)
  */
 static void IN_GrabMouse(qboolean grab, qboolean relative)
 {
+#ifdef __EMSCRIPTEN__
+	return; // the page locks and frees the mouse (web/page.c)
+#endif
 	static qboolean mouse_grabbed = qfalse, mouse_relative = qfalse;
 #if !defined(__ANDROID__) || (defined(__ANDROID__) && defined(__ANDROID_API__) > 23)
 	int relative_result = 0;
@@ -650,11 +653,6 @@ static void IN_GrabMouse(qboolean grab, qboolean relative)
 		// set relative mouse location (Mouse location is always at top left side of screen)
 		if ((relative_result = SDL_SetRelativeMouseMode((SDL_bool)relative)) != 0)
 		{
-#ifdef __EMSCRIPTEN__
-			/* Pointer lock is optional in the browser; look still comes
-			 * from page mousemove / ETJS_AddLook. */
-			relative = qfalse;
-#else
 			// FIXME: this happens on some systems (IR4)
 			if (relative_result == -1)
 			{
@@ -664,7 +662,6 @@ static void IN_GrabMouse(qboolean grab, qboolean relative)
 			{
 				Com_Error(ERR_FATAL, "Setting relative mouse location fails: %s\n", SDL_GetError());
 			}
-#endif
 		}
 #endif
 		mouse_relative = relative;
@@ -1642,27 +1639,6 @@ static void IN_ProcessEvents(void)
 				}
 				Com_QueueEvent(lasttime, SE_MOUSE, e.motion.xrel, e.motion.yrel, 0, NULL);
 			}
-#ifdef __EMSCRIPTEN__
-			else if (cls.glconfig.vidWidth > 0 && cls.glconfig.vidHeight > 0)
-			{
-				/* Unlocked QuakeJS path: absolute canvas pixels → 640 UI. */
-				float x640 = ((float)e.motion.x * 640.0f) / (float)cls.glconfig.vidWidth;
-				float y640 = ((float)e.motion.y * 480.0f) / (float)cls.glconfig.vidHeight;
-
-				Cvar_Set("etjs_cx", va("%f", x640));
-				Cvar_Set("etjs_cy", va("%f", y640));
-				if ((Key_GetCatcher() & KEYCATCH_UI) && uivm)
-				{
-					VM_Call(uivm, UI_MOUSE_EVENT, -10000, -10000);
-					VM_Call(uivm, UI_MOUSE_EVENT, (int)x640, (int)y640);
-				}
-				else if ((Key_GetCatcher() & KEYCATCH_CGAME) && cgvm)
-				{
-					VM_Call(cgvm, CG_MOUSE_EVENT, -10000, -10000);
-					VM_Call(cgvm, CG_MOUSE_EVENT, (int)x640, (int)y640);
-				}
-			}
-#endif
 			break;
 		case SDL_MOUSEBUTTONDOWN:
 		case SDL_MOUSEBUTTONUP:
@@ -1727,13 +1703,15 @@ static void IN_ProcessEvents(void)
 			case SDL_WINDOWEVENT_RESIZED:
 				IN_WindowResize(&e);
 				break;
-			case SDL_WINDOWEVENT_MINIMIZED:
 #ifdef __EMSCRIPTEN__
+			case SDL_WINDOWEVENT_MINIMIZED:
+			case SDL_WINDOWEVENT_FOCUS_LOST:
+				// comes and goes with the mouse lock. The browser stops the frames of a page nobody sees.
 				break;
 #else
+			case SDL_WINDOWEVENT_MINIMIZED:
 				Cvar_SetValue("com_minimized", 1);
 				break;
-#endif
 			case SDL_WINDOWEVENT_SHOWN:
 			case SDL_WINDOWEVENT_RESTORED:
 			case SDL_WINDOWEVENT_MAXIMIZED:
@@ -1741,11 +1719,6 @@ static void IN_ProcessEvents(void)
 				skipLost = qtrue;
 				break;
 			case SDL_WINDOWEVENT_FOCUS_LOST:
-#ifdef __EMSCRIPTEN__
-				/* Pointer-lock / canvas focus flickers these events and
-				 * previously halved FPS plus muted audio. */
-				break;
-#else
 				// When we are restoring a fullscreen window that is not the desktop resolution
 				// the desktop will resize and SDL will get restores & focus gained & focus lost in order.
 				// So.. to fix minimizing just after user re-selects the game, we will skip focus lost events
@@ -1903,20 +1876,6 @@ void IN_Frame(void)
 
 #endif // __ANDROID__
 
-#ifdef __EMSCRIPTEN__
-	(void)loading;
-	(void)cinematic;
-	/* Limbo / UI need a visible OS cursor and absolute mouse. */
-	if (Key_GetCatcher() & (KEYCATCH_CONSOLE | KEYCATCH_CGAME | KEYCATCH_UI))
-	{
-		IN_DeactivateMouse();
-		SDL_ShowCursor(SDL_ENABLE);
-	}
-	else
-	{
-		IN_ActivateMouse();
-	}
-#else
 	if (!cls.glconfig.isFullscreen && (Key_GetCatcher() & KEYCATCH_CONSOLE))
 	{
 		// Console is down in windowed mode
@@ -1943,7 +1902,6 @@ void IN_Frame(void)
 		IN_ActivateMouse();
 		IN_JoyMove();
 	}
-#endif
 
 	// in case we had to delay actual restart of video system...
 	if ((vidRestartTime != 0) && (vidRestartTime < Sys_Milliseconds()))

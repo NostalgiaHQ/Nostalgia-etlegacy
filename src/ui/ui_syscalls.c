@@ -34,25 +34,14 @@
 
 #include "ui_local.h"
 
-#ifdef __EMSCRIPTEN__
-#include "../botlib/botlib.h"
-extern botlib_export_t *botlib_export;
-extern intptr_t QDECL VM_DllSyscall(intptr_t arg, ...);
-#define syscall VM_DllSyscall
-#else
 static intptr_t(QDECL * syscall)(intptr_t arg, ...) = (intptr_t(QDECL *)(intptr_t, ...)) - 1;
-#endif
 
 /**
  * @brief dllEntry
  */
 Q_EXPORT void dllEntry(intptr_t(QDECL *syscallptr)(intptr_t arg, ...))
 {
-#ifdef __EMSCRIPTEN__
-	(void)syscallptr;
-#else
 	syscall = syscallptr;
-#endif
 }
 
 /**
@@ -322,17 +311,9 @@ qhandle_t trap_R_RegisterSkin(const char *name)
  * @param[in] pointSize
  * @param[in] font
  */
-#ifdef __EMSCRIPTEN__
-void CL_UI_RegisterFont(const char *fontName, int pointSize, void *font, qboolean extended);
-#endif
-
 void trap_R_RegisterFont(const char *fontName, int pointSize, void *font)
 {
-#ifdef __EMSCRIPTEN__
-	CL_UI_RegisterFont(fontName, pointSize, font, IS_FUNC_SUPPORTED(UNICODE_SUPPORT_VERSION));
-#else
 	SystemCall(UI_R_REGISTERFONT, fontName, pointSize, font, IS_FUNC_SUPPORTED(UNICODE_SUPPORT_VERSION));
-#endif
 }
 
 /**
@@ -957,15 +938,7 @@ int trap_MemoryRemaining(void)
  */
 int trap_PC_AddGlobalDefine(char *define)
 {
-#ifdef __EMSCRIPTEN__
-	if (!botlib_export || !botlib_export->PC_AddGlobalDefine)
-	{
-		return 0;
-	}
-	return botlib_export->PC_AddGlobalDefine(define);
-#else
 	return SystemCall(UI_PC_ADD_GLOBAL_DEFINE, define);
-#endif
 }
 
 /**
@@ -974,15 +947,7 @@ int trap_PC_AddGlobalDefine(char *define)
  */
 int trap_PC_RemoveAllGlobalDefines(void)
 {
-#ifdef __EMSCRIPTEN__
-	if (botlib_export && botlib_export->PC_RemoveAllGlobalDefines)
-	{
-		botlib_export->PC_RemoveAllGlobalDefines();
-	}
-	return 0;
-#else
 	return SystemCall(UI_PC_REMOVE_ALL_GLOBAL_DEFINES);
-#endif
 }
 
 /**
@@ -992,15 +957,7 @@ int trap_PC_RemoveAllGlobalDefines(void)
  */
 int trap_PC_LoadSource(const char *filename)
 {
-#ifdef __EMSCRIPTEN__
-	if (!botlib_export || !botlib_export->PC_LoadSourceHandle)
-	{
-		return 0;
-	}
-	return botlib_export->PC_LoadSourceHandle(filename);
-#else
 	return SystemCall(UI_PC_LOAD_SOURCE, filename);
-#endif
 }
 
 /**
@@ -1010,15 +967,7 @@ int trap_PC_LoadSource(const char *filename)
  */
 int trap_PC_FreeSource(int handle)
 {
-#ifdef __EMSCRIPTEN__
-	if (!botlib_export || !botlib_export->PC_FreeSourceHandle)
-	{
-		return 0;
-	}
-	return botlib_export->PC_FreeSourceHandle(handle);
-#else
 	return SystemCall(UI_PC_FREE_SOURCE, handle);
-#endif
 }
 
 /**
@@ -1029,15 +978,7 @@ int trap_PC_FreeSource(int handle)
  */
 int trap_PC_ReadToken(int handle, pc_token_t *pc_token)
 {
-#ifdef __EMSCRIPTEN__
-	if (!botlib_export || !botlib_export->PC_ReadTokenHandle || !pc_token)
-	{
-		return 0;
-	}
-	return botlib_export->PC_ReadTokenHandle(handle, pc_token);
-#else
 	return SystemCall(UI_PC_READ_TOKEN, handle, pc_token);
-#endif
 }
 
 /**

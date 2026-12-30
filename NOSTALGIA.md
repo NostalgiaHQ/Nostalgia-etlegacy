@@ -17,17 +17,21 @@ rules of its Arcade mode**, on the client and the server. `misc/clean-check.sh` 
 ## What is changed
 
 **A server runs upstream's code.** Every change in what it is built from is inside `#ifdef __EMSCRIPTEN__`, and
-`misc/server-check.sh` fails when one is not. The port also has a few small changes in the client's code (`src/client`,
-`src/cgame`, `src/ui`) outside such guards. We build the client for the browser only, so a desktop client
-built from here has not been tried.
+`misc/server-check.sh` fails when one is not. The browser's own code is in `web/`, and everything the player sees comes
+from upstream's code: `src/cgame`, `src/ui`, `src/renderer` and `src/renderercommon` are upstream's (`src/ui` but for the
+return value of one function). Keep it so: mend what the browser needs in `web/`.
 
 | Where | Change |
 |---|---|
-| `cmake/ETLEmscripten.cmake`, `web/` | The browser build, with the few libraries it needs. `cgame` and `ui` are linked in, so a client plays only on servers built from the same commit. |
-| `web/gl_fixed.c`, `web/include/GL/glew.h` | The desktop OpenGL the classic renderer uses, made of WebGL 2: matrices, two textures at once, alpha test, fog, a clip plane, vertex arrays, and its shader programs translated. **The renderer itself (`src/renderer`, `src/renderercommon`) is upstream's, unchanged**: mend the drawing here, not there. |
-| `src/sdl/sdl_glimp.c` | In the browser the renderer's own program does the brightness, so `r_gamma` works at once. |
+| `cmake/ETLEmscripten.cmake` and other `cmake` files | The browser build, with the few libraries it needs (`web/third_party`). |
+| `web/gl_fixed.c`, `web/include/GL/glew.h` | The desktop OpenGL the classic renderer uses, made of WebGL 2: matrices, two textures at once, alpha test, fog, a clip plane, vertex arrays, and its shader programs translated. |
+| `web/page.c` | What the page and the game tell each other: keys, mouse, commands, the state of the game, and why it ended. The list is at the top of the file. |
+| `web/modules.c`, `web/names_*.h`, `src/qcommon/vm.c` | `cgame` and `ui` are linked in, each under names of its own, and start anew for each map, as a desktop's do. A client plays only on servers built from the same commit. When a build stops at "duplicate symbol", run `misc/web-names.sh`. |
+| `src/qcommon/net_ip.c` | The page carries the packets (`Module.netSend`, `Module.netRecv`), to and from the one server it is connected to. Nothing else is ever sent. |
+| `src/sys/sys_main.c` | The browser calls each frame. A fatal error stops the game and tells the page (`Module.onStop`). |
 | `src/qcommon/files.c`, `src/client/cl_main.c` | A server with `sv_pure` asks which pack the client's game code comes from. The built-in code names the pack on the server's list that holds the game's libraries. |
 | `src/qcommon/common.c` | In the browser the page's clock paces the game, memory is smaller, and the page may start the game with up to 96 commands. A server takes 32, as upstream's: give it a settings file. |
+| `src/sdl/sdl_glimp.c`, `sdl_input.c` | The renderer's own program does the brightness, so `r_gamma` works at once. The page locks and frees the mouse. |
 | `cmake/ETLSetupFeatures.cmake` | `-DWEB_CJSON=ON` builds a server with the browser client's copy of cJSON. |
 
 ## Building

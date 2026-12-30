@@ -300,9 +300,6 @@ void CG_objectivesUp_f(void)
  */
 void CG_ScoresDown_f(void)
 {
-#ifdef __EMSCRIPTEN__
-	trap_Cvar_Set("etjs_scores", "1");
-#endif
 #if defined(FEATURE_RATING)
 	if (
 		cgs.skillRating
@@ -390,9 +387,6 @@ void CG_ScoresDown_f(void)
  */
 void CG_ScoresUp_f(void)
 {
-#ifdef __EMSCRIPTEN__
-	trap_Cvar_Set("etjs_scores", "0");
-#endif
 	if (cg.showScores)
 	{
 		cg.showScores    = qfalse;
@@ -3954,13 +3948,11 @@ void CG_InitConsoleCommands(void)
 	// game console commands
 	CG_AddGameConsoleCommand();
 
-#ifndef __EMSCRIPTEN__
 	// remove engine commands to avoid abuse
 	trap_RemoveCommand("+lookup");
 	trap_RemoveCommand("-lookup");
 	trap_RemoveCommand("+lookdown");
 	trap_RemoveCommand("-lookdown");
-#endif
 
 	// only allow configstrings command when cheats enabled
 	if (!cgs.sv_cheats)

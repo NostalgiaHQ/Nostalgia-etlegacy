@@ -1247,9 +1247,6 @@ qboolean CG_LimboPanel_CancelButton_KeyDown(panel_button_t *button, int key)
 {
 	if (key == K_MOUSE1)
 	{
-#ifdef __EMSCRIPTEN__
-		CG_DPrintf("ETJS limbo cancel\n");
-#endif
 		//SOUND_CANCEL;
 		SOUND_SELECT;
 
@@ -3459,31 +3456,6 @@ void CG_LimboPanel_Setup(void)
 	CG_LimboPanel_RequestWeaponStats();
 }
 
-#ifdef __EMSCRIPTEN__
-/**
- * Page cursor is written to etjs_cx/cy on mousemove. Apply it before
- * draw *and* before key hit-test so a click on this event hits Cancel.
- */
-static void ETJS_SyncLimboCursor(void)
-{
-	char cxBuf[32];
-	char cyBuf[32];
-
-	trap_Cvar_VariableStringBuffer("etjs_cx", cxBuf, sizeof(cxBuf));
-	trap_Cvar_VariableStringBuffer("etjs_cy", cyBuf, sizeof(cyBuf));
-	if (cxBuf[0] && cyBuf[0])
-	{
-		/* Panel button rectangles already carry ETLegacy's widescreen offset;
-		 * keep hit testing in that space while the renderer removes the offset
-		 * for the contained browser presentation. */
-		cgs.cursorX  = Q_atof(cxBuf) + cgs.wideXoffset;
-		cgs.cursorY  = Q_atof(cyBuf);
-		cgDC.cursorx = cgs.cursorX;
-		cgDC.cursory = cgs.cursorY;
-	}
-}
-#endif
-
 /**
  * @brief CG_LimboPanel_Init
  */
@@ -3501,9 +3473,6 @@ qboolean CG_LimboPanel_Draw(void)
 {
 	static panel_button_t *lastHighlight;
 	panel_button_t        *hilight;
-#ifdef __EMSCRIPTEN__
-	ETJS_SyncLimboCursor();
-#endif
 
 	hilight = BG_PanelButtonsGetHighlightButton(limboPanelButtons);
 	if (hilight && hilight != lastHighlight)
@@ -3556,14 +3525,6 @@ qboolean CG_LimboPanel_Draw(void)
 void CG_LimboPanel_KeyHandling(int key, qboolean down)
 {
 	int b1, b2;
-
-#ifdef __EMSCRIPTEN__
-	ETJS_SyncLimboCursor();
-	if (down && key == K_MOUSE1)
-	{
-		CG_DPrintf("ETJS limbo click %d,%d\n", cgs.cursorX, cgs.cursorY);
-	}
-#endif
 
 	if (BG_PanelButtonsKeyEvent(key, down, limboPanelButtons))
 	{

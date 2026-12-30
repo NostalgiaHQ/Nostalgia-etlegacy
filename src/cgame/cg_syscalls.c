@@ -34,27 +34,14 @@
 
 #include "cg_local.h"
 
-#ifdef __EMSCRIPTEN__
-#include "../botlib/botlib.h"
-extern botlib_export_t *botlib_export;
-extern intptr_t QDECL VM_DllSyscall(intptr_t arg, ...);
-#define syscall VM_DllSyscall
-#define CG_DrawInformation(x) ((void)0)
-extern void CL_UI_RegisterFont(const char *fontName, int pointSize, void *font, qboolean extended);
-#else
 static intptr_t(QDECL * syscall)(intptr_t arg, ...) = (intptr_t(QDECL *)(intptr_t, ...)) - 1;
-#endif
 
 /**
  * @brief dllEntry
  */
 Q_EXPORT void dllEntry(intptr_t(QDECL *syscallptr)(intptr_t arg, ...))
 {
-#ifdef __EMSCRIPTEN__
-	(void)syscallptr;
-#else
 	syscall = syscallptr;
-#endif
 }
 
 /**
@@ -1348,15 +1335,7 @@ int trap_Key_GetKey(const char *binding)
  */
 int trap_PC_AddGlobalDefine(char *define)
 {
-#ifdef __EMSCRIPTEN__
-	if (!botlib_export || !botlib_export->PC_AddGlobalDefine)
-	{
-		return 0;
-	}
-	return botlib_export->PC_AddGlobalDefine(define);
-#else
 	return SystemCall(CG_PC_ADD_GLOBAL_DEFINE, define);
-#endif
 }
 
 /**
@@ -1366,15 +1345,7 @@ int trap_PC_AddGlobalDefine(char *define)
  */
 int trap_PC_LoadSource(const char *filename)
 {
-#ifdef __EMSCRIPTEN__
-	if (!botlib_export || !botlib_export->PC_LoadSourceHandle)
-	{
-		return 0;
-	}
-	return botlib_export->PC_LoadSourceHandle(filename);
-#else
 	return SystemCall(CG_PC_LOAD_SOURCE, filename);
-#endif
 }
 
 /**
@@ -1384,15 +1355,7 @@ int trap_PC_LoadSource(const char *filename)
  */
 int trap_PC_FreeSource(int handle)
 {
-#ifdef __EMSCRIPTEN__
-	if (!botlib_export || !botlib_export->PC_FreeSourceHandle)
-	{
-		return 0;
-	}
-	return botlib_export->PC_FreeSourceHandle(handle);
-#else
 	return SystemCall(CG_PC_FREE_SOURCE, handle);
-#endif
 }
 
 /**
@@ -1403,15 +1366,7 @@ int trap_PC_FreeSource(int handle)
  */
 int trap_PC_ReadToken(int handle, pc_token_t *pc_token)
 {
-#ifdef __EMSCRIPTEN__
-	if (!botlib_export || !botlib_export->PC_ReadTokenHandle || !pc_token)
-	{
-		return 0;
-	}
-	return botlib_export->PC_ReadTokenHandle(handle, pc_token);
-#else
 	return SystemCall(CG_PC_READ_TOKEN, handle, pc_token);
-#endif
 }
 
 /**
@@ -1433,16 +1388,7 @@ int trap_PC_SourceFileAndLine(int handle, char *filename, int *line)
  */
 int trap_PC_UnReadToken(int handle)
 {
-#ifdef __EMSCRIPTEN__
-	if (!botlib_export || !botlib_export->PC_UnreadLastTokenHandle)
-	{
-		return 0;
-	}
-	botlib_export->PC_UnreadLastTokenHandle(handle);
-	return 1;
-#else
 	return SystemCall(CG_PC_UNREAD_TOKEN, handle);
-#endif
 }
 
 /**
@@ -1768,14 +1714,10 @@ qhandle_t trap_R_RegisterShaderNoMip(const char *name)
  */
 void trap_R_RegisterFont(const char *fontName, int pointSize, void *font)
 {
-#ifdef __EMSCRIPTEN__
-	CL_UI_RegisterFont(fontName, pointSize, font, IS_FUNC_SUPPORTED(UNICODE_SUPPORT_VERSION));
-#else
 	DEBUG_REGISTERPROFILE_INIT
 	CG_DrawInformation(qtrue);
 	SystemCall(CG_R_REGISTERFONT, fontName, pointSize, font, IS_FUNC_SUPPORTED(UNICODE_SUPPORT_VERSION));
 	DEBUG_REGISTERPROFILE_EXEC("trap_R_RegisterFont", fontName)
-#endif
 }
 
 /**
@@ -1867,12 +1809,8 @@ qhandle_t trap_R_RegisterShaderNoMip(const char *name)
  */
 void trap_R_RegisterFont(const char *fontName, int pointSize, void *font)
 {
-#ifdef __EMSCRIPTEN__
-	CL_UI_RegisterFont(fontName, pointSize, font, IS_FUNC_SUPPORTED(UNICODE_SUPPORT_VERSION));
-#else
 	CG_DrawInformation(qtrue);
 	SystemCall(CG_R_REGISTERFONT, fontName, pointSize, font, IS_FUNC_SUPPORTED(UNICODE_SUPPORT_VERSION));
-#endif
 }
 
 /**

@@ -120,11 +120,7 @@ static void CL_Netchan_Decode(msg_t *msg)
 	string = (byte *) clc.reliableCommands[reliableAcknowledge & (MAX_RELIABLE_COMMANDS - 1)];
 	index  = 0;
 	// xor the client challenge with the netchan sequence number (need something that changes every message)
-	{
-		unsigned seq;
-		Com_Memcpy(&seq, msg->data, 4);
-		key = clc.challenge ^ LittleLong(seq);
-	}
+	key = clc.challenge ^ LittleLong(*(unsigned *)msg->data);
 	for (i = msg->readcount + CL_DECODE_START; i < msg->cursize; i++)
 	{
 		// modify the key with the last sent and with this message acknowledged client command

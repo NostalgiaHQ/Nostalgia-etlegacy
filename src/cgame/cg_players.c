@@ -1803,17 +1803,6 @@ static void CG_PlayerAngles(centity_t *cent, vec3_t legs[3], vec3_t torso[3], ve
 
 	VectorCopy(cent->lerpAngles, headAngles);
 	headAngles[YAW] = AngleMod(headAngles[YAW]);
-#ifdef __EMSCRIPTEN__
-	/* Visible body faces the entity look/turn immediately. */
-	{
-		static qboolean etjsFaced;
-		if (!etjsFaced && cent->currentState.eType == ET_PLAYER)
-		{
-			CG_DPrintf("ETJS player face yaw=%.1f\n", headAngles[YAW]);
-			etjsFaced = qtrue;
-		}
-	}
-#endif
 
 	if (cent->currentState.eType == ET_CORPSE)
 	{
@@ -1855,15 +1844,6 @@ static void CG_PlayerAngles(centity_t *cent, vec3_t legs[3], vec3_t torso[3], ve
 	{
 		float clampTolerance;
 		float swingSpeed = Com_Clamp(0.1f, 0.3f, cg_swingSpeed.value);
-#ifdef __EMSCRIPTEN__
-		/* Skip slow torso/leg swing — face the look yaw. */
-		legsAngles[YAW]         = headAngles[YAW];
-		torsoAngles[YAW]        = headAngles[YAW];
-		cent->pe.torso.yawAngle = torsoAngles[YAW];
-		cent->pe.legs.yawAngle  = legsAngles[YAW];
-		clampTolerance          = 90;
-		(void)swingSpeed;
-#else
 
 		legsAngles[YAW] = headAngles[YAW] + cent->currentState.angles2[YAW];
 
@@ -1912,7 +1892,6 @@ static void CG_PlayerAngles(centity_t *cent, vec3_t legs[3], vec3_t torso[3], ve
 
 		torsoAngles[YAW] = cent->pe.torso.yawAngle;
 		legsAngles[YAW]  = cent->pe.legs.yawAngle;
-#endif
 	}
 
 	// --------- pitch -------------
@@ -2714,7 +2693,6 @@ void CG_AddRefEntityWithPowerups(refEntity_t *ent, int powerups, int team, entit
 	}
 
 	trap_R_AddRefEntityToScene(ent);
-
 
 	if (onFire)
 	{

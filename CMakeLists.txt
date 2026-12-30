@@ -188,9 +188,6 @@ if(EMSCRIPTEN)
 	set(ETL_X86 0)
 	set(ARCH "wasm")
 	set(BIN_SUFFIX "")
-	# Bring-up: missing prototypes are warnings, not hard stops.
-	string(REPLACE "-Werror=implicit-function-declaration" "" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
-	set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-error=implicit-function-declaration")
 endif()
 
 # Source globs
@@ -233,7 +230,16 @@ if(BUILD_MOD)
 endif(BUILD_MOD)
 
 if(EMSCRIPTEN AND BUILD_CLIENT AND BUILD_CLIENT_MOD)
-	target_link_libraries(etl cgame ui etjs_glew)
+	target_sources(etl PRIVATE web/page.c web/modules.c)
+	# The linker lays the variables out in this order, and web/modules.c needs each module's in one piece.
+	foreach(module cgame ui)
+		foreach(edge begin end)
+			add_library(${module}_${edge} STATIC web/module_edge.c)
+			target_compile_definitions(${module}_${edge} PRIVATE EDGE=${module}_${edge})
+		endforeach()
+		target_link_libraries(etl -Wl,--whole-archive ${module}_begin ${module} ${module}_end -Wl,--no-whole-archive)
+	endforeach()
+	target_link_libraries(etl etjs_glew)
 endif()
 
 #-----------------------------------------------------------------

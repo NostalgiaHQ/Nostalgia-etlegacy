@@ -319,10 +319,6 @@ int Text_Width_Ext(const char *text, float scale, int limit, fontHelper_t *font)
 	glyphInfo_t *glyph;
 	const char  *s = text;
 
-	if (!font || !font->fontData)
-	{
-		return 0;
-	}
 	if (text)
 	{
 		int count = 0;
@@ -452,10 +448,6 @@ int Text_Height_Ext(const char *text, float scale, int limit, fontHelper_t *font
 	glyphInfo_t *glyph;
 	const char  *s = text;
 
-	if (!font || !font->fontData)
-	{
-		return 0;
-	}
 	if (text)
 	{
 		int count = 0;
@@ -624,11 +616,6 @@ void Text_Paint_Ext(float x, float y, float scalex, float scaley, vec4_t color, 
 	vec4_t      newColor = { 0, 0, 0, 0 };
 	glyphInfo_t *glyph;
 
-	if (!font || !font->GetGlyph || !font->fontData)
-	{
-		return;
-	}
-
 	scalex *= Q_UTF8_GlyphScale(font);
 	scaley *= Q_UTF8_GlyphScale(font);
 
@@ -658,12 +645,7 @@ void Text_Paint_Ext(float x, float y, float scalex, float scaley, vec4_t color, 
 			}
 
 			glyph = Q_UTF8_GetGlyph(font, s);
-			if (!glyph)
-			{
-				s += Q_UTF8_Width(s);
-				count++;
-				continue;
-			}
+
 
 			if (Q_IsAcceleratorString(s))
 			{
@@ -1049,23 +1031,6 @@ void UI_Refresh(int realtime)
 	static int index;
 	static int previousTimes[UI_FPS_FRAMES];
 
-#ifdef __EMSCRIPTEN__
-	{
-		int ow = uiInfo.uiDC.glconfig.vidWidth;
-		int oh = uiInfo.uiDC.glconfig.vidHeight;
-
-		trap_GetGlconfig(&uiInfo.uiDC.glconfig);
-		if (uiInfo.uiDC.glconfig.vidWidth != ow || uiInfo.uiDC.glconfig.vidHeight != oh)
-		{
-			uiInfo.uiDC.yscale = uiInfo.uiDC.glconfig.vidHeight * (1.0f / 480.0f);
-			uiInfo.uiDC.xscale = uiInfo.uiDC.glconfig.vidWidth * (1.0f / 640.0f);
-			uiInfo.uiDC.bias   = 0;
-			uiInfo.uiDC.glconfig.windowAspect =
-				(float)uiInfo.uiDC.glconfig.vidWidth / (float)uiInfo.uiDC.glconfig.vidHeight;
-		}
-	}
-#endif
-
 	uiInfo.uiDC.frameTime = realtime - uiInfo.uiDC.realTime;
 	uiInfo.uiDC.realTime  = realtime;
 
@@ -1402,7 +1367,7 @@ qboolean UI_ParseMenu(const char *menuFile)
 	int        handle;
 	pc_token_t token;
 
-	Com_DPrintf("ETJS parsing menu file: %s\n", menuFile);
+	Com_DPrintf("Parsing menu file: %s\n", menuFile);
 
 	handle = trap_PC_LoadSource(menuFile);
 	if (!handle)
@@ -1437,9 +1402,6 @@ qboolean UI_ParseMenu(const char *menuFile)
 
 		if (Q_stricmp(token.string, "menudef") == 0)
 		{
-#ifdef __EMSCRIPTEN__
-			Com_DPrintf("ETJS menudef in %s\n", menuFile);
-#endif
 			// start a new menu
 			Menu_New(handle);
 		}
@@ -1502,7 +1464,6 @@ void UI_LoadMenus(const char *menuFile, qboolean reset)
 	int             start;
 	uiClientState_t cstate;
 
-	Com_DPrintf("ETJS UI_LoadMenus %s reset=%d\n", menuFile, (int)reset);
 	start = trap_Milliseconds();
 	trap_GetClientState(&cstate);
 
@@ -1546,29 +1507,14 @@ void UI_LoadMenus(const char *menuFile, qboolean reset)
 	trap_PC_AddGlobalDefine(va("__WINDOW_WIDTH %f", (uiInfo.uiDC.glconfig.windowAspect / RATIO43) * 640));
 	trap_PC_AddGlobalDefine("__WINDOW_HEIGHT 480");
 
-#ifdef __EMSCRIPTEN__
-	/* Load only the slim main/name/join/controls tree — not 100+ desktop menus. */
-	if (!Q_stricmp(menuFile, DEFAULT_MENU_FILE) || !Q_stricmp(menuFile, "ui/menus.txt"))
-	{
-		menuFile = "ui/etjs_menus.txt";
-		Com_DPrintf("ETJS UI_LoadMenus slim %s\n", menuFile);
-	}
-#endif
 	handle = trap_PC_LoadSource(menuFile);
-	Com_DPrintf("ETJS UI_LoadMenus PC_LoadSource(%s)=%d\n", menuFile, handle);
 	if (!handle)
 	{
 		Com_Printf(S_COLOR_YELLOW "menu file not found: %s, using default\n", menuFile);
 		handle = trap_PC_LoadSource(DEFAULT_MENU_FILE);
-		Com_DPrintf("ETJS UI_LoadMenus PC_LoadSource(%s)=%d\n", DEFAULT_MENU_FILE, handle);
 		if (!handle)
 		{
-#ifdef __EMSCRIPTEN__
-			Com_Printf(S_COLOR_RED "default menu file not found: %s\n", DEFAULT_MENU_FILE);
-			return;
-#else
 			trap_Error(va(S_COLOR_RED "default menu file not found: %s, unable to continue!\n", DEFAULT_MENU_FILE));
-#endif
 		}
 	}
 
@@ -1605,10 +1551,6 @@ void UI_LoadMenus(const char *menuFile, qboolean reset)
 	Com_DPrintf("UI menu load time = %d milli seconds\n", trap_Milliseconds() - start);
 
 	trap_PC_FreeSource(handle);
-#ifdef __EMSCRIPTEN__
-	trap_Cvar_Set("etjs_menucount", va("%d", Menu_Count()));
-	Com_Printf("ETJS menus loaded count=%d from %s\n", Menu_Count(), menuFile);
-#endif
 }
 
 /**
@@ -1637,22 +1579,12 @@ void UI_Load(void)
 	String_Init();
 
 	UI_ParseGameInfo("gameinfo.txt");
-#ifdef __EMSCRIPTEN__
-	(void)menuSet;
-	UI_LoadMenus("ui/etjs_menus.txt", qtrue);
-	Menus_CloseAll();
-	if (lastName[0])
-	{
-		Menus_ActivateByName(lastName, qtrue);
-	}
-#else
 	UI_LoadArenas();
 	UI_LoadCampaigns();
 
 	UI_LoadMenus(menuSet, qtrue);
 	Menus_CloseAll();
 	Menus_ActivateByName(lastName, qtrue);
-#endif
 }
 
 /**
@@ -6808,11 +6740,7 @@ static void UI_BuildServerDisplayList(qboolean force)
 	len = Q_UTF8_Strlen(uiInfo.serverStatus.motd.text);
 	if (len == 0)
 	{
-#ifdef __EMSCRIPTEN__
-		Q_strncpyz(uiInfo.serverStatus.motd.text, "Wolfenstein: Enemy Territory", sizeof(uiInfo.serverStatus.motd.text));
-#else
 		Q_strncpyz(uiInfo.serverStatus.motd.text, va("ET: Legacy - Version: %s", ETLEGACY_VERSION), sizeof(uiInfo.serverStatus.motd.text));
-#endif
 		len = Q_UTF8_Strlen(uiInfo.serverStatus.motd.text);
 	}
 	if (len != uiInfo.serverStatus.motd.length)
@@ -8808,29 +8736,19 @@ static void UI_RunCinematicFrame(int handle)
 void UI_Init(int etLegacyClient, int clientVersion)
 {
 	int x;
-#ifdef __EMSCRIPTEN__
-	Com_Printf("Initializing ui\n");
-#else
 	Com_Printf(S_COLOR_MDGREY "Initializing %s ui " S_COLOR_GREEN "%s\n", MODNAME, ETLEGACY_VERSION);
-#endif
 
 	UI_RegisterCvars();
-	Com_DPrintf("ETJS UI_Init after cvars\n");
 	UI_InitMemory();
-	Com_DPrintf("ETJS UI_Init after memory\n");
 	trap_PC_RemoveAllGlobalDefines();
-	Com_DPrintf("ETJS UI_Init after PC_Remove\n");
 	UI_SetupExtensions();
-	Com_DPrintf("ETJS UI_Init after extensions\n");
 
 	I18N_Init();
-	Com_DPrintf("ETJS UI_Init after i18n\n");
 
 	trap_Cvar_Set("ui_menuFiles", DEFAULT_MENU_FILE);   // we need to hardwire for wolfMP
 
 	// cache redundant calculations
 	trap_GetGlconfig(&uiInfo.uiDC.glconfig);
-	trap_Print(va("ETJS UI_Init after glconfig %dx%d\n", uiInfo.uiDC.glconfig.vidWidth, uiInfo.uiDC.glconfig.vidHeight));
 
 	UI_ParseGLConfig();
 
@@ -8943,16 +8861,12 @@ void UI_Init(int etLegacyClient, int clientVersion)
 	uiInfo.uiDC.getConfigString        = &trap_GetConfigString;
 
 	Init_Display(&uiInfo.uiDC);
-	Com_DPrintf("ETJS UI_Init after display\n");
 
 	String_Init();
-	Com_DPrintf("ETJS UI_Init after strings\n");
 
 	uiInfo.uiDC.whiteShader = trap_R_RegisterShaderNoMip("white");
-	Com_DPrintf("ETJS UI_Init after white shader\n");
 
 	AssetCache();
-	Com_DPrintf("ETJS UI_Init after assets\n");
 
 	uiInfo.passwordFilter           = trap_R_RegisterShaderNoMip("ui/assets/filter_pass.tga");
 	uiInfo.friendlyFireFilter       = trap_R_RegisterShaderNoMip("ui/assets/filter_ff.tga");
@@ -8975,32 +8889,17 @@ void UI_Init(int etLegacyClient, int clientVersion)
 	uiInfo.modFilter_etmain  = trap_R_RegisterShaderNoMip("ui/assets/mod_etmain.tga");
 	uiInfo.modFilter_unknown = trap_R_RegisterShaderNoMip("ui/assets/mod_unknown.tga");
 
-#ifdef __EMSCRIPTEN__
-	/* camp_map.tga is 3MB+; load it only when the connect screen draws. */
-	uiInfo.campaignMap = 0;
-#else
 	uiInfo.campaignMap = trap_R_RegisterShaderNoMip("gfx/loading/camp_map.tga");
-#endif
-	Com_DPrintf("ETJS UI_Init after filter shaders\n");
 
 	uiInfo.teamCount      = 0;
 	uiInfo.characterCount = 0;
 	uiInfo.aliasCount     = 0;
 
-	Com_DPrintf("ETJS UI_Init before fonts\n");
 	RegisterSharedFonts();
-	Com_DPrintf("ETJS UI_Init after fonts\n");
 
 	UI_ParseGameInfo("gameinfo.txt");
-	Com_DPrintf("ETJS UI_Init after gameinfo\n");
 
-#ifdef __EMSCRIPTEN__
-	/* Official ET menu tree (slim list: no host/server browser). */
-	UI_LoadMenus("ui/etjs_menus.txt", qfalse);
-#else
 	UI_LoadMenus(DEFAULT_MENU_FILE, qfalse);
-#endif
-	Com_DPrintf("ETJS UI_Init after menus\n");
 	UI_RegisterCvarDescriptionsFromTooltips();
 
 	Menus_CloseAll();
@@ -9042,17 +8941,6 @@ void UI_KeyEvent(int key, qboolean down)
 		menuDef_t *menu = Menu_GetFocused();
 		if (menu)
 		{
-#ifdef __EMSCRIPTEN__
-			/* The desktop credits menu treats Escape as Quit. In a browser there
-			 * is no process to quit; return to the ETJS main menu instead. */
-			if (down && key == K_ESCAPE && menu->window.name
-			    && !Q_stricmp(menu->window.name, "credits_quit"))
-			{
-				Menus_CloseByName("credits_quit");
-				Menus_ActivateByName("main", qfalse);
-				return;
-			}
-#endif
 			if (trap_Cvar_VariableValue("cl_bypassMouseInput") != 0.f)
 			{
 				bypassKeyClear = qtrue;
@@ -9140,24 +9028,6 @@ void UI_SetActiveMenu(uiMenuCommand_t menu)
 	char buf[4096]; // com_errorMessage can go up to 4096
 	char *missing_files;
 
-#ifdef __EMSCRIPTEN__
-	/* Static WebAssembly modules survive renderer/cgame restarts.  Recover the
-	 * parsed UI whenever any stock menu is requested, not only the main menu.
-	 * A zero menu count otherwise makes UI_SetActiveMenu silently do nothing,
-	 * breaking Escape and every communication menu at once. */
-	if (Menu_Count() <= 0 && menu != UIMENU_NONE)
-	{
-		Com_Printf("ETJS SetActiveMenu count=0, reloading official menus for request %d\n", (int)menu);
-		UI_LoadMenus("ui/etjs_menus.txt", qtrue);
-	}
-	trap_Cvar_Set("etjs_menucount", va("%d", Menu_Count()));
-	if (menu != UIMENU_NONE)
-	{
-		Com_Printf("ETJS SetActiveMenu menu=%d count=%d catchers=%d\n",
-		           (int)menu, Menu_Count(), trap_Key_GetCatcher());
-	}
-#endif
-
 	// this should be the ONLY way the menu system is brought up
 	// enusure minumum menu data is cached
 	if (Menu_Count() > 0)
@@ -9179,24 +9049,8 @@ void UI_SetActiveMenu(uiMenuCommand_t menu)
 		case UIMENU_MAIN:
 			trap_Key_SetCatcher(KEYCATCH_UI);
 			Menus_CloseAll();
-#ifdef __EMSCRIPTEN__
-			trap_Cvar_Set("ui_connecting", "0");
-			trap_Cvar_Set("ui_blackout", "0");
-			Com_Printf("ETJS UIMENU_MAIN menus=%d\n", Menu_Count());
-			/* Official opener order: background first, MAIN last so JOIN
-			 * has focus. Opening background_1 last left focus on the
-			 * 640×480 decoration — JOIN highlighted but never activated. */
-			Menus_ActivateByName("backgroundmusic", qtrue);
-			Menus_ActivateByName("background_1", qtrue);
-			if (!Menus_ActivateByName("main", qtrue))
-			{
-				Com_DPrintf("ETJS UIMENU_MAIN missing main, opener fallback\n");
-				Menus_ActivateByName("main_opener", qtrue);
-			}
-#else
 			Menus_ActivateByName("backgroundmusic", qtrue); // not nice, but best way to do it - putting the music in it's own menudef
 			Menus_ActivateByName("main_opener", qtrue);
-#endif
 
 			trap_Cvar_VariableStringBuffer("com_errorMessage", buf, sizeof(buf));
 

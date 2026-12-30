@@ -68,8 +68,9 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
-extern qboolean com_fullyInitialized;
-void Com_InitSmallZoneMemory(void);
+// web/page.c
+void Web_Frame(void);
+void Web_Stop(const char *error) __attribute__((noreturn));
 #endif
 
 #ifdef __ANDROID__
@@ -354,6 +355,9 @@ qboolean Sys_WritePIDFile(void)
  */
 NORETURN_MSVC static _attribute((noreturn)) void Sys_Exit(int exitCode)
 {
+#ifdef __EMSCRIPTEN__
+	Web_Stop(NULL);
+#endif
 	CON_Shutdown();
 
 #ifndef DEDICATED
@@ -617,13 +621,6 @@ void Sys_Error(const char *error, ...)
 	Q_vsnprintf(string, sizeof(string), error, argptr);
 	va_end(argptr);
 
-#ifdef __EMSCRIPTEN__
-	/* Do not abort() — that sets Module.ABORT and the rAF loop never
-	 * runs, which is the frozen splash. Print and return to the loop. */
-	fprintf(stderr, "Sys_Error: %s\n", string);
-	return;
-#endif
-
 #ifdef USE_WINDOWS_CONSOLE
 	Conbuf_AppendText(string);
 	Conbuf_AppendText("\n");
@@ -644,6 +641,10 @@ void Sys_Error(const char *error, ...)
 		TranslateMessage(&msg);
 		DispatchMessage(&msg);
 	}
+#endif
+
+#ifdef __EMSCRIPTEN__
+	Web_Stop(string);
 #endif
 
 	Sys_ErrorDialog(string);
@@ -1292,31 +1293,6 @@ void Sys_SetUpConsoleAndSignals(void)
 /**
  * @brief Main game loop
  */
-#ifdef __EMSCRIPTEN__
-static void Sys_EmscriptenFrame(void)
-{
-	static int frames;
-	static int inFrame;
-
-	if (inFrame)
-	{
-		return;
-	}
-	if (!com_fullyInitialized)
-	{
-		return;
-	}
-	if (frames < 5)
-	{
-		Com_DPrintf("ETJS mainloop %d\n", frames);
-		frames++;
-	}
-	inFrame = 1;
-	Com_Frame();
-	inFrame = 0;
-}
-#endif
-
 static int Sys_GameLoop(void)
 {
 	int return_code = EXIT_SUCCESS;
@@ -1326,11 +1302,9 @@ static int Sys_GameLoop(void)
 #endif
 
 #ifdef __EMSCRIPTEN__
-	/* simulateInfiniteLoop=0: callMain is invoked from a Promise
-	 * (onRuntimeInitialized). A non-local unwind there is swallowed
-	 * and the rAF loop never starts, leaving the splash frozen. */
-	emscripten_set_main_loop(Sys_EmscriptenFrame, 0, 0);
-	return 0;
+	// the browser calls each frame
+	emscripten_set_main_loop(Web_Frame, 0, 0);
+	return return_code;
 #endif
 
 #ifdef __clang__
@@ -1479,14 +1453,6 @@ int main(int argc, char **argv)
 	// Concatenate the command line for passing to Com_Init
 	Sys_BuildCommandLine(argc, argv, commandLine, sizeof(commandLine));
 	Sys_SetUpConsoleAndSignals();
-
-#ifdef __EMSCRIPTEN__
-	/* Install the rAF loop before Com_Init. callMain runs inside a
-	 * Promise; an error unwind after R_Init used to skip Sys_GameLoop
-	 * and leave the splash frozen. */
-	emscripten_set_main_loop(Sys_EmscriptenFrame, 0, 0);
-	Com_InitSmallZoneMemory();
-#endif
 
 	Com_Init(commandLine);
 

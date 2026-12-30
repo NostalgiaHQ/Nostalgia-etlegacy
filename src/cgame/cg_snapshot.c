@@ -227,13 +227,6 @@ void CG_SetInitialSnapshot(snapshot_t *snap)
 		if (Q_stricmp(curmap, prevmap))
 		{
 			Q_strncpyz(prevmap, curmap, sizeof(prevmap));
-#ifdef __EMSCRIPTEN__
-			/* Objective joins should open limbo like a first connect. */
-			if (!cg.showGameView)
-			{
-				CG_LimboMenu_f();
-			}
-#else
 			if (cgs.campaignInfoLoaded)
 			{
 				if (!cg.showGameView)
@@ -241,7 +234,6 @@ void CG_SetInitialSnapshot(snapshot_t *snap)
 					CG_LimboMenu_f();
 				}
 			}
-#endif
 		}
 	}
 

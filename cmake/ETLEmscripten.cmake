@@ -94,10 +94,9 @@ set(ETJS_LINK_FLAGS
 	"-sGL_MAX_TEMP_BUFFER_SIZE=16777216"
 	"-sFORCE_FILESYSTEM=1"
 	"-sEXPORTED_RUNTIME_METHODS=['callMain','ccall','cwrap','FS','setCanvasSize']"
-	"-sEXPORTED_FUNCTIONS=['_main','_Cbuf_AddText','_ETJS_AddLook','_ETJS_KeyEvent','_ETJS_CharEvent','_ETJS_OpenCommunication','_Cvar_VariableIntegerValue']"
+	"-sEXPORTED_FUNCTIONS=['_main','_Cbuf_AddText','_Cvar_VariableIntegerValue']"
 	"-sEXIT_RUNTIME=0"
 	"-sINVOKE_RUN=0"
-	"-Wl,--allow-multiple-definition"
 	"-sENVIRONMENT=web"
 	"-sMAIN_MODULE=0"
 	"-sSOCKET_DEBUG=0"
@@ -105,12 +104,13 @@ set(ETJS_LINK_FLAGS
 	"-lidbfs.js"
 	"-lGL"
 	"-sERROR_ON_UNDEFINED_SYMBOLS=1"
+	"-Wl,-Map=etjs.map"
+	"-Wl,--fatal-warnings" # a function called in another form than its own would stop the game when it is called
 	"-sDISABLE_EXCEPTION_CATCHING=1"
 	"-sNO_EXIT_RUNTIME=1"
 	"-sALLOW_UNIMPLEMENTED_SYSCALLS=1"
 	"-sALLOW_TABLE_GROWTH=1"
 	"-sRESERVED_FUNCTION_POINTERS=256"
-	"-Wl,--allow-multiple-definition"
 	"--profiling-funcs"
 )
 
