@@ -1548,7 +1548,10 @@ static int ETJS_TryLightmap(shaderCommands_t *input, int stage)
 		return 1;
 	}
 
-	if (next && next->bundle[0].image[0] && ETJS_IsModulateBits(next->stateBits)
+	/* Two passes may only become one if the first is opaque. Blended ground (rock, then sand by
+	 * vertex alpha, then the light map) must keep its blend: the light map lights both layers. */
+	if (!(pStage->stateBits & (GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS))
+	    && next && next->bundle[0].image[0] && ETJS_IsModulateBits(next->stateBits)
 	    && (pStage->bundle[0].isLightmap || next->bundle[0].isLightmap))
 	{
 		if (pStage->bundle[0].isLightmap)
