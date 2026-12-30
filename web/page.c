@@ -19,6 +19,7 @@
  */
 
 #include <emscripten.h>
+#include <SDL.h>
 
 #include "../src/client/client.h"
 
@@ -202,6 +203,54 @@ EMSCRIPTEN_KEEPALIVE void Web_Cursor(float across, float down)
 	// they take steps only: to the corner first, where the edge stops the cursor, then to its place
 	VM_Call(vm, event, -10000, -10000);
 	VM_Call(vm, event, (int)(across * width), (int)(down * SCREEN_HEIGHT));
+}
+
+extern glconfig_t glConfig; // the renderer's own
+extern vm_t       *currentVM;
+void R_InitFBO(void);
+void R_ShutdownFBO(void);
+void Web_SizeCgame(const glconfig_t *config);
+void Web_SizeUi(const glconfig_t *config);
+
+/**
+ * @brief Gives the picture a new size, in pixels. The canvas gets it too; how large it is on the page is up to its style.
+ */
+EMSCRIPTEN_KEEPALIVE void Web_Resize(int width, int height)
+{
+	vm_t *before = currentVM;
+
+	if (web_stopped || width < 320 || height < 200)
+	{
+		return;
+	}
+	Cvar_Set("r_customwidth", va("%d", width)); // for the next start of the renderer
+	Cvar_Set("r_customheight", va("%d", height));
+	if (!cls.rendererStarted || (glConfig.vidWidth == width && glConfig.vidHeight == height))
+	{
+		return;
+	}
+	if (SDL_GL_GetCurrentWindow())
+	{
+		SDL_SetWindowSize(SDL_GL_GetCurrentWindow(), width, height); // it would put the old size back
+	}
+	glConfig.vidWidth     = glConfig.windowWidth = width;
+	glConfig.vidHeight    = glConfig.windowHeight = height;
+	glConfig.windowAspect = (float)width / (float)height;
+	cls.glconfig          = glConfig;
+	R_ShutdownFBO(); // what the renderer draws in before it goes on the canvas
+	R_InitFBO();
+	if (cgvm)
+	{
+		currentVM = cgvm;
+		Web_SizeCgame(&glConfig);
+	}
+	if (uivm)
+	{
+		currentVM = uivm;
+		Web_SizeUi(&glConfig);
+		Cbuf_AddText("ui_load\n"); // the menus are laid out while they are read
+	}
+	currentVM = before;
 }
 
 /**

@@ -26,6 +26,7 @@ return value of one function). Keep it so: mend what the browser needs in `web/`
 | `cmake/ETLEmscripten.cmake` and other `cmake` files | The browser build, with the few libraries it needs (`web/third_party`). |
 | `web/gl_fixed.c`, `web/include/GL/glew.h` | The desktop OpenGL the classic renderer uses, made of WebGL 2: matrices, two textures at once, alpha test, fog, a clip plane, vertex arrays, and its shader programs translated. |
 | `web/page.c` | What the page and the game tell each other: keys, mouse, commands, the state of the game, and why it ended. The list is at the top of the file. |
+| `web/size_cgame.c`, `web/size_ui.c` | A new size for the picture during a game (`Web_Resize` in `web/page.c`). |
 | `web/modules.c`, `web/names_*.h`, `src/qcommon/vm.c` | `cgame` and `ui` are linked in, each under names of its own, and start anew for each map, as a desktop's do. A client plays only on servers built from the same commit. When a build stops at "duplicate symbol", run `misc/web-names.sh`. |
 | `src/qcommon/net_ip.c` | The page carries the packets (`Module.netSend`, `Module.netRecv`), to and from the one server it is connected to. Nothing else is ever sent. |
 | `src/sys/sys_main.c` | The browser calls each frame. A fatal error stops the game and tells the page (`Module.onStop`). |
