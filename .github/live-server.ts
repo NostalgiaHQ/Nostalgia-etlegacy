@@ -164,9 +164,7 @@ let failed = false;
 try {
   await until("on Oasis, with every bot in the game", 90, onMap("oasis"));
   await until("the bots know the map", 60, async () => log.includes("way finder ready"));
-  await command("timescale 4");
-  await until("somebody was hit", 60, async () => /Kill: \d+/.test(log));
-  await command("timescale 1");
+  await until("somebody was hit", 120, async () => /Kill: \d+/.test(log));
   await command("map battery");
   await until("on Battery, with every bot in the game", 90, onMap("battery"));
   if (!windows) {

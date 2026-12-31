@@ -39,13 +39,16 @@ jobs:
       version: ${{ steps.name.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - name: The server's code is upstream's, and nothing unwanted came in
+      - name: The server's code is upstream's, nothing unwanted came in, and the page learns nothing it may not know
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq unifdef
           git fetch --depth 1 https://github.com/etlegacy/etlegacy.git "refs/tags/$UPSTREAM:refs/tags/$UPSTREAM"
           sh misc/server-check.sh "$UPSTREAM"
           sh misc/clean-check.sh
+          cc -w -o hud-server-test web/hud_server_test.c src/qcommon/q_shared.c src/qcommon/q_math.c -lm
+          ./hud-server-test
+          rm hud-server-test
       # git describe would take our own tag for the version, and count commits as a development build.
       - name: Name the version
         id: name
