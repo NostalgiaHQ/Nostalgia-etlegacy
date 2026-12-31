@@ -1,5 +1,5 @@
 # Nostalgia's bots, built into the game's library beside upstream's own code. Only the entry point changes its name:
-# bots/game/entry.c stands in front of it.
+# bots/game/entry.c stands in front of it, for the bots and for a server's admins (admins/relay.c).
 option(FEATURE_BOTS "Build Nostalgia's bots into the server's game code" OFF)
 
 if(FEATURE_BOTS AND BUILD_SERVER_MOD)
@@ -14,7 +14,7 @@ if(FEATURE_BOTS AND BUILD_SERVER_MOD)
 	set_target_properties(bots_nav PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
 	target_link_libraries(bots_nav PUBLIC Threads::Threads)
 
-	file(GLOB BOTS_GAME_SRC CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/bots/game/*.c")
+	file(GLOB BOTS_GAME_SRC CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/bots/game/*.c" "${CMAKE_SOURCE_DIR}/admins/*.c")
 	target_sources(qagame PRIVATE ${BOTS_GAME_SRC})
 	set_source_files_properties(src/game/g_main.c PROPERTIES COMPILE_DEFINITIONS "vmMain=G_vmMain")
 	target_link_libraries(qagame bots_nav)

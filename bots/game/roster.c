@@ -9,6 +9,7 @@
  * @file roster.c
  * @brief How many bots there are, on which side, and as what: each takes the class its side lacks most.
  */
+#include "../../admins/relay.h"
 #include "bots.h"
 
 // In the game's g_cmds.c, without a header.
@@ -164,6 +165,7 @@ static void addBot(void)
 		return;
 	}
 	Bots_ClientConnected(num, qtrue);
+	Relay_Player(num); // the server's program hears of everyone
 	bots[num].level = pickLevel();
 
 	ent = &g_entities[num];
