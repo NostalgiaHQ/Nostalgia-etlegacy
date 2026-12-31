@@ -114,7 +114,8 @@ jobs:
   macos:
     name: Server (macos)
     needs: checks
-    runs-on: macos-15
+    # Intel: GitHub has too few Apple Silicon machines, and jobs for them were dropped after 15 minutes. It builds for both.
+    runs-on: macos-15-intel
     env: { CI_ETL_DESCRIBE: '${{ needs.checks.outputs.version }}', CI_ETL_TAG: '${{ needs.checks.outputs.version }}' }
     steps:
       - uses: actions/checkout@v7
@@ -240,7 +241,7 @@ jobs:
       matrix:
         include:
           - { name: linux-x64, os: ubuntu-24.04, container: 'node:24-trixie-slim' }
-          - { name: macos, os: macos-15, container: '' }
+          - { name: macos, os: macos-15-intel, container: '' }
           - { name: windows-x64, os: windows-2022, container: '' }
     steps:
       - uses: actions/checkout@v7
