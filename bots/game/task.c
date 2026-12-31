@@ -73,7 +73,8 @@ static void put(choice_t *choices, int *count, int most, const choice_t *choice)
 {
 	int i;
 
-	if (choice->value <= 0)
+	// With a full list, only a better one than its last gets in.
+	if (choice->value <= 0 || (*count == most && choice->value <= choices[most - 1].value))
 	{
 		return;
 	}
