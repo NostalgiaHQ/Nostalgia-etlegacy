@@ -50,8 +50,8 @@ async function download(to: string) {
   check(hash.digest("hex") === ARCHIVE_SHA256, "the archive is the one we know");
 }
 
-/** Writes the one file in a zip to `to`. */
-async function unzipOnly(zip: string, to: string) {
+/** Writes the file of a zip whose name ends in `end` to `to`. Splash Damage's holds the installer and a readme. */
+async function unzipOne(zip: string, end: string, to: string) {
   const size = fs.statSync(zip).size;
   const file = fs.openSync(zip, "r");
   const read = (at: number, length: number) => {
@@ -59,17 +59,23 @@ async function unzipOnly(zip: string, to: string) {
     fs.readSync(file, bytes, 0, length, at);
     return bytes;
   };
-  const tail = read(size - 4096, 4096);
-  const end = tail.lastIndexOf(Buffer.from("PK\x05\x06", "latin1"));
-  check(end >= 0 && tail.readUInt16LE(end + 10) === 1, "one file in the zip");
-  const entry = read(tail.readUInt32LE(end + 16), 46);
-  const method = entry.readUInt16LE(10);
-  const packed = entry.readUInt32LE(20);
-  const local = entry.readUInt32LE(42);
+  const tail = read(Math.max(0, size - 4096), Math.min(size, 4096));
+  const last = tail.lastIndexOf(Buffer.from("PK\x05\x06", "latin1"));
+  check(last >= 0, "the zip has its list of files");
+  const list = read(tail.readUInt32LE(last + 16), tail.readUInt32LE(last + 12));
+  const found = [];
+  for (let at = 0; at + 46 <= list.length; ) {
+    const name = list.toString("latin1", at + 46, at + 46 + list.readUInt16LE(at + 28));
+    const [method, packed, local] = [list.readUInt16LE(at + 10), list.readUInt32LE(at + 20), list.readUInt32LE(at + 42)];
+    say(`in the zip: ${name}, method ${method} (0 stored, 8 packed), ${packed} bytes`);
+    if (name.endsWith(end)) found.push({ method, packed, local });
+    at += 46 + name.length + list.readUInt16LE(at + 30) + list.readUInt16LE(at + 32);
+  }
+  check(found.length === 1, `one ${end} in the zip`);
+  const { method, packed, local } = found[0]!;
   const head = read(local, 30);
   const from = local + 30 + head.readUInt16LE(26) + head.readUInt16LE(28);
   fs.closeSync(file);
-  say(`zip: method ${method} (0 stored, 8 packed), ${packed} bytes`);
   const source = fs.createReadStream(zip, { start: from, end: from + packed - 1 });
   if (method === 0) await pipeline(source, fs.createWriteStream(to));
   else await pipeline(source, createInflateRaw(), fs.createWriteStream(to));
@@ -129,7 +135,7 @@ if (!fs.existsSync(path.join(game, "etmain", "pak0.pk3"))) {
   const zip = path.join(folder, "et.zip");
   const run = path.join(folder, "et.run");
   await download(zip);
-  await unzipOnly(zip, run);
+  await unzipOne(zip, ".run", run);
   fs.rmSync(zip);
   await unpackInstaller(run, game);
   fs.rmSync(run);
