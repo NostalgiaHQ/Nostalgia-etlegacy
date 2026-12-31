@@ -17,7 +17,10 @@ rules of its Arcade mode**, on the client and the server. `misc/clean-check.sh` 
 ## What is changed
 
 **A server runs upstream's code.** Every change in what it is built from is inside `#ifdef __EMSCRIPTEN__`, and
-`misc/server-check.sh` fails when one is not. Our bots are the one addition: files of their own in `bots/`, built in with
+`misc/server-check.sh` fails when one is not. The exception are later fixes of
+upstream's own that a server cannot do without: they are kept as patches in `misc/upstream`, and the check knows them.
+One so far: a Windows server crashed when a program reads what it prints, as Nostalgia does. Drop them when a new version
+of upstream comes in. Our bots are the one addition: files of their own in `bots/`, built in with
 `-DFEATURE_BOTS=ON`, which change no line of the game. The browser's own code is in `web/`, and everything the player sees comes
 from upstream's code: `src/cgame`, `src/ui`, `src/renderer` and `src/renderercommon` are upstream's (`src/ui` but for the
 return value of one function). Keep it so: mend what the browser needs in `web/`.

@@ -1,0 +1,26 @@
+From 47470bae15667e856724ce7e0e4e349924d4b019 Mon Sep 17 00:00:00 2001
+From: Jacker <shogaiam@gmail.com>
+Date: Tue, 29 Dec 2026 19:17:40 +0200
+Subject: [PATCH] sys: fix Windows server crash when the output is redirected
+
+---
+ src/sys/con_win32.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/sys/con_win32.c b/src/sys/con_win32.c
+index b50d1dfd72..acaadc4c8d 100644
+--- a/src/sys/con_win32.c
++++ b/src/sys/con_win32.c
+@@ -185,7 +185,11 @@ static void CON_Show(void)
+ 	CHAR_INFO                  line[MAX_EDIT_LINE];
+ 	WORD                       attrib;
+ 
+-	GetConsoleScreenBufferInfo(qconsole_hout, &binfo);
++	// fails when the output is redirected (not a console), binfo is not set then
++	if (!GetConsoleScreenBufferInfo(qconsole_hout, &binfo))
++	{
++		return;
++	}
+ 
+ 	// if we're in the middle of printf, don't bother writing the buffer
+ 	if (binfo.dwCursorPosition.X != 0)
