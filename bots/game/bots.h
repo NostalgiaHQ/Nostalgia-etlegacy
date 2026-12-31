@@ -218,6 +218,8 @@ typedef struct
 	int mendTime;                      ///< before that it does not go for health or ammunition again: the last place gave none
 	int mendSince, mendSeen, mendHas;  ///< at a cabinet: since when it gave nothing, when it was last at it, and what it had by then
 	int pressSince, restUntil;         ///< pushes on at the end of its way without moving; lets go until then
+	int stillSince;                    ///< when it last got anywhere
+	vec3_t stillAt;
 	int sayTime;                       ///< when it next asks itself whether to call for something
 	int deadTime, giveUpTime;          ///< when it died, and how long it waits for a medic
 	qboolean arrived;

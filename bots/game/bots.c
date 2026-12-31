@@ -352,6 +352,25 @@ static void letGo(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 	}
 }
 
+/// Tells why one stands about for long, for the report.
+static void tellStill(bot_t *bot, const gentity_t *ent, const usercmd_t *cmd, qboolean busy, qboolean waits, int now)
+{
+	const walk_t *w = &bot->walk;
+
+	if (Distance(ent->client->ps.origin, bot->stillAt) > 60 || !bot->stillSince)
+	{
+		VectorCopy(ent->client->ps.origin, bot->stillAt);
+		bot->stillSince = now;
+	}
+	else if (now - bot->stillSince > 12000)
+	{
+		bot->stillSince = now;
+		G_Printf("bots: %d stands at %.0f %.0f %.0f: %s %s, going %d, arrived %d, way %d of %d whole %d, leap %d, tries %d, waits %d, busy %d, enemy %d, keys %d %d %d, weapon %d\n", (int)(ent - g_entities), ent->client->ps.origin[0],
+		         ent->client->ps.origin[1], ent->client->ps.origin[2] - FEET, Task_Name(bot->task.kind), bot->task.ent >= MAX_CLIENTS && g_entities[bot->task.ent].track ? g_entities[bot->task.ent].track : "", w->going, bot->arrived, w->next, w->count,
+		         w->whole, w->leap.going, w->tries, waits, busy, bot->enemy, cmd->forwardmove, cmd->rightmove, cmd->upmove, ent->client->ps.weapon);
+	}
+}
+
 static void think(int num, int now)
 {
 	bot_t     *bot = &bots[num];
@@ -394,8 +413,10 @@ static void think(int num, int now)
 			Com_Memset(&bot->task, 0, sizeof(bot->task));
 			Com_Memset(&bot->toss, 0, sizeof(bot->toss));
 			Com_Memset(&bot->heavy, 0, sizeof(bot->heavy));
-			bot->walk.going = qfalse;
-			bot->thinkTime  = 0;
+			bot->walk.going      = qfalse;
+			bot->walk.leap.going = qfalse; // it may have died in the air: it would hang there for ever
+			bot->thinkTime       = 0;
+			bot->stillSince      = 0;
 			bot->enemy      = -1;
 		}
 		if (!botsPeace.integer)
@@ -477,6 +498,10 @@ static void think(int num, int now)
 		if (bot->task.kind != DO_MINE)
 		{
 			Shun_Guard(ent, &bot->walk, bot->look.yaw, &cmd);
+		}
+		if (botsReport.integer)
+		{
+			tellStill(bot, ent, &cmd, busy, waits, now);
 		}
 		VectorSet(view, bot->look.pitch, bot->look.yaw, 0);
 	}
