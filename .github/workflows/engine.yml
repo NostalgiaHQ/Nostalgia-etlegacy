@@ -7,6 +7,8 @@ on:
     tags: ['engine-*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      mac: { description: 'macOS too', type: boolean, default: true }
 
 permissions:
   contents: read
@@ -114,6 +116,7 @@ jobs:
   macos:
     name: Server (macos)
     needs: checks
+    if: github.event_name != 'workflow_dispatch' || inputs.mac
     # Intel: GitHub has too few Apple Silicon machines, and jobs for them were dropped after 15 minutes. It builds for both.
     runs-on: macos-15-intel
     env: { CI_ETL_DESCRIBE: '${{ needs.checks.outputs.version }}', CI_ETL_TAG: '${{ needs.checks.outputs.version }}' }
@@ -192,9 +195,14 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: files-web, path: etlegacy-web.tar.gz, if-no-files-found: error }
 
+  # GitHub is short of Macs at times and drops their job. The other systems are packed and tried without it then, but
+  # nothing is published: a tag needs all three.
   package:
     name: Package
     needs: [checks, linux, macos, windows]
+    if: >-
+      !cancelled() && needs.checks.result == 'success' && needs.linux.result == 'success' && needs.windows.result == 'success'
+      && (needs.macos.result == 'success' || github.ref_type != 'tag')
     runs-on: ubuntu-24.04
     env: { VERSION: '${{ needs.checks.outputs.version }}' }
     steps:
@@ -208,7 +216,9 @@ jobs:
           echo 'win_x86_64 lnx_x86_64 macos_x86_64 macos_aarch64' > platforms.manifest
           zip -j -MM "$pack" platforms.manifest parts/*/cgame* parts/*/ui*
           unzip -Z1 "$pack" > list.txt
-          for end in .mp.x86_64.so _mac _mp_x64.dll; do
+          mac=_mac
+          [ -d parts/parts-macos ] || { mac=; echo "::warning::Packed without macOS: its job did not end well"; }
+          for end in .mp.x86_64.so $mac _mp_x64.dll; do
             grep -qxF "cgame$end" list.txt
             grep -qxF "ui$end" list.txt
           done
@@ -217,6 +227,7 @@ jobs:
         run: |
           mkdir files
           for system in linux-x64 macos windows-x64; do
+            [ -d "parts/parts-$system" ] || continue
             out=out/$system
             mkdir -p "$out/legacy"
             cp parts/parts-$system/etlded* COPYING.txt THIRD-PARTY.txt "$out/"
@@ -230,28 +241,27 @@ jobs:
 
   # By hand only: each run fetches the game's files, 276 MB, from Splash Damage.
   live:
-    name: Live server (${{ matrix.name }})
-    if: github.event_name == 'workflow_dispatch'
-    needs: package
-    runs-on: ${{ matrix.os }}
+    name: Live server (${{ matrix.system }})
+    if: "!cancelled() && github.event_name == 'workflow_dispatch' && needs.package.result == 'success'"
+    needs: [macos, package]
+    runs-on: ${{ matrix.system == 'macos' && 'macos-15-intel' || matrix.system == 'windows-x64' && 'windows-2022' || 'ubuntu-24.04' }}
     # Linux runs in the image Nostalgia's own is made from.
-    container: ${{ matrix.container }}
+    container: ${{ matrix.system == 'linux-x64' && 'node:24-trixie-slim' || '' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: linux-x64, os: ubuntu-24.04, container: 'node:24-trixie-slim' }
-          - { name: macos, os: macos-15-intel, container: '' }
-          - { name: windows-x64, os: windows-2022, container: '' }
+        system: [linux-x64, macos, windows-x64]
+        exclude:
+          - { system: "${{ needs.macos.result == 'success' && 'none' || 'macos' }}" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
-        if: matrix.container == ''
+        if: matrix.system != 'linux-x64'
         with: { node-version: 24 }
       - uses: actions/download-artifact@v8
         with: { name: files-servers, path: files }
       - name: Start it, play, change the map, stop it
-        run: node .github/live-server.ts files/etlded-${{ matrix.name }}.tar.gz live
+        run: node .github/live-server.ts files/etlded-${{ matrix.system }}.tar.gz live
 
   release:
     name: Release
@@ -269,6 +279,8 @@ jobs:
         run: |
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
+          for system in linux-x64 macos windows-x64; do test -f "etlded-$system.tar.gz"; done
+          test -f etlegacy-web.tar.gz
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
