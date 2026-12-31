@@ -174,6 +174,7 @@ static void Relay_Vote(void)
  * @brief The program's commands, on the server's console:
  *   oa_send <slot> "<line>"    a line for the player's page. A game outside a page would not know it, so it gets none
  *   oa_tell <slot> "<text>"    text in the middle of the player's picture
+ *   oa_news "<text>"           a line among the news for everyone, as the game tells who joined
  *   oa_drop <slot> "<reason>"  off the server, without a ban on their address
  *   oa_team <slot> <team>
  *   oa_slay <slot>
@@ -192,6 +193,12 @@ qboolean Relay_Console(void)
 	if (!Q_stricmp(cmd, "oa_vote"))
 	{
 		Relay_Vote();
+		return qtrue;
+	}
+	if (!Q_stricmp(cmd, "oa_news"))
+	{
+		trap_Argv(1, text, sizeof(text));
+		trap_SendServerCommand(-1, va("cpm \"%s\n\"", text));
 		return qtrue;
 	}
 	ent = Relay_Target(1);
