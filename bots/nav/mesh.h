@@ -40,6 +40,8 @@ struct Part
 	bool solid;
 	Vec origin;
 	int door; ///< 0, or who can open it: NAV_DOOR for everyone, NAV_AXIS, NAV_ALLIES
+	Vec angles = { 0, 0, 0 };
+	std::shared_ptr<const std::vector<Solid> > turned; ///< its solids as they stand, when it is not as the map drew it
 };
 
 /// A square to work out, and how the map's parts stand for it.
@@ -64,6 +66,7 @@ struct nav_s
 	std::vector<nav::Part> parts;           ///< one for each model of the map; the first is the world
 	std::vector<std::vector<int> > nearby;  ///< for each square, the world's solids that touch it
 	std::vector<int> moving;                ///< the solids that belong to other models
+	std::vector<int> rank;                ///< for each solid, the how many-eth of its model it is
 	std::vector<std::pair<nav::Vec, nav::Vec> > hurts; ///< boxes nobody should walk into
 	int across = 0, along = 0;
 	dtNavMesh *mesh       = nullptr;
@@ -79,7 +82,7 @@ struct nav_s
 
 	~nav_s();
 	bool start(std::string &why);
-	void change(int model, bool solid, nav::Vec origin);
+	void change(int model, bool solid, nav::Vec origin, nav::Vec angles);
 	void startWorkers();
 	/// Hands out the squares that wait, and puts in up to @p most of those that are done. Returns how many are left.
 	int turn(int most);
@@ -93,6 +96,8 @@ private:
 	bool stop = false;
 
 	void touch(const nav::Solid &solid, nav::Vec at);
+	/// A solid of a moving part, turned as the part is.
+	const nav::Solid &standing(const std::vector<nav::Part> &all, int solid) const;
 	uint64_t keyOf(int square) const;
 	void place(int square, const nav::Blob &data);
 	void labour();

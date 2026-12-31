@@ -43,10 +43,14 @@ static float flatDistance(const vec3_t a, const vec3_t b)
 
 void Walk_To(walk_t *w, gentity_t *ent, const vec3_t goal, int now)
 {
-	const navWalker_t who = w->who;
+	const navWalker_t who       = w->who;
+	const navShun_t   shun      = w->shun;
+	const int         shunUntil = w->shunUntil;
 
 	Com_Memset(w, 0, sizeof(*w));
-	w->who = who;
+	w->who       = who;
+	w->shun      = shun;
+	w->shunUntil = shunUntil;
 	VectorCopy(goal, w->goal);
 	VectorCopy(ent->client->ps.origin, w->checkAt);
 	w->going     = qtrue;
@@ -82,10 +86,64 @@ static void openDoor(walk_t *w, look_t *look, gentity_t *ent, const vec3_t dir, 
 	}
 }
 
+/// The way finder keeps to cheap ground, but its corners are joined by straight lines: puts one more corner beside each
+/// place to keep away from that such a line still leads over.
+static void goRound(walk_t *w, const vec3_t feet)
+{
+	int i, k, side;
+
+	for (i = 1; i < w->count && i < 6 && w->count < WALK_CORNERS; i++)
+	{
+		const float *from = i == 1 ? feet : w->corners[i - 1].at, *to = w->corners[i].at;
+		const float length = flatDistance(from, to);
+		vec3_t      way;
+
+		if (w->corners[i].link || length < 8)
+		{
+			continue;
+		}
+		VectorSet(way, (to[0] - from[0]) / length, (to[1] - from[1]) / length, 0);
+		for (k = 0; k < w->who.shunCount; k++)
+		{
+			const navShun_t *shun = &w->who.shuns[k];
+			const float     along = (shun->at[0] - from[0]) * way[0] + (shun->at[1] - from[1]) * way[1];
+			const float     aside = (shun->at[0] - from[0]) * way[1] - (shun->at[1] - from[1]) * way[0]; // to the right
+			const float     part  = Com_Clamp(0, 1, along / length);
+
+			if (along < -shun->radius * 0.5f || along > length + shun->radius * 0.5f || fabs(aside) > shun->radius || fabs(from[2] + (to[2] - from[2]) * part - shun->at[2]) > 72
+			    || flatDistance(from, shun->at) < shun->radius * 0.6f || flatDistance(to, shun->at) < shun->radius * 0.6f)
+			{
+				continue;
+			}
+			for (side = 0; side < 2; side++)
+			{
+				const float reach = (shun->radius + 12) * ((aside > 0) == (side == 0) ? -1 : 1); // first round the nearer side
+				vec3_t      beside, place;
+
+				VectorSet(beside, shun->at[0] + way[1] * reach, shun->at[1] - way[0] * reach, from[2] + (to[2] - from[2]) * part);
+				if (Nav_Place(botNav, beside, 12, place) && Nav_Straight(botNav, from, place, NAV_WALK) && Nav_Straight(botNav, place, to, NAV_WALK))
+				{
+					memmove(&w->corners[i + 1], &w->corners[i], sizeof(w->corners[0]) * (w->count - i));
+					Com_Memset(&w->corners[i], 0, sizeof(w->corners[i]));
+					VectorCopy(place, w->corners[i].at);
+					w->corners[i].how = NAV_WALK;
+					w->count++;
+					i++;
+					break;
+				}
+			}
+			break;
+		}
+	}
+}
+
 static void findWay(walk_t *w, const gentity_t *ent, const vec3_t feet, int now)
 {
 	w->who.allowed = Walk_Allowed(ent);
+	w->who.shuns   = Shun_List(ent, w, now, &w->who.shunCount);
 	w->count       = Nav_Path(botNav, feet, w->goal, &w->who, w->corners, WALK_CORNERS, &w->whole, NULL);
+	goRound(w, feet);
+	w->who.shuns   = NULL;
 	w->next        = w->count > 1 ? 1 : 0;
 	w->pathTime    = now;
 }
@@ -200,8 +258,55 @@ static qboolean touchesPlayer(const gentity_t *ent)
 	return qfalse;
 }
 
-static void checkStuck(walk_t *w, const gentity_t *ent, int now)
+static qboolean headsAgainst(const walk_t *w, const vec3_t dir)
 {
+	const float *at = w->corners[w->next].at, *from = w->corners[MAX(0, w->next - 1)].at;
+
+	return w->count && (at[0] - from[0]) * dir[0] + (at[1] - from[1]) * dir[1] < 0 ? qtrue : qfalse;
+}
+
+/// Someone comes the other way through a place too narrow for two: the one with the higher number makes room.
+static qboolean makesRoom(const gentity_t *ent, const vec3_t dir)
+{
+	int i;
+
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const int       num    = level.sortedClients[i];
+		const gentity_t *other = &g_entities[num];
+		vec3_t          to;
+
+		if (other == ent || !other->r.linked || !(other->r.contents & CONTENTS_BODY) || Distance(other->r.currentOrigin, ent->client->ps.origin) > 60)
+		{
+			continue;
+		}
+		VectorSubtract(other->r.currentOrigin, ent->client->ps.origin, to);
+		to[2] = 0;
+		VectorNormalize(to);
+		if (DotProduct(to, dir) < 0.4f)
+		{
+			continue;
+		}
+		if (!bots[num].ours)
+		{
+			return qtrue; // people go first
+		}
+		if (bots[num].walk.going && num < ent - g_entities && headsAgainst(&bots[num].walk, dir))
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+static void checkStuck(walk_t *w, const gentity_t *ent, const vec3_t dir, int now)
+{
+	if (ent->client->ps.pm_flags & PMF_TIME_LOCKPLAYER)
+	{
+		VectorCopy(ent->client->ps.origin, w->checkAt); // just revived: the game holds it where it is
+		w->checkTime = w->movedTime = now;
+		return;
+	}
 	if (now - w->checkTime < CHECK)
 	{
 		return;
@@ -214,6 +319,20 @@ static void checkStuck(walk_t *w, const gentity_t *ent, int now)
 		w->freeUntil = now + 300 + 100 * MIN(w->tries, 8);
 		w->freeYaw   = (rand() & 1 ? 1 : -1) * (60 + MIN(w->tries, 6) * 20 * random());
 		w->pathTime  = 0;
+		if (makesRoom(ent, dir))
+		{
+			w->backUntil = now + 700 + rand() % 500;
+			w->freeUntil = 0;
+		}
+		else if (w->tries >= 3 && !touchesPlayer(ent))
+		{
+			// Not this way, whatever the mesh says.
+			VectorMA(ent->client->ps.origin, 24, dir, w->shun.at);
+			w->shun.at[2]  -= FEET;
+			w->shun.radius  = 30;
+			w->shun.dear    = 600;
+			w->shunUntil    = now + 20000;
+		}
 		if (trap_Cvar_VariableIntegerValue("bots_report"))
 		{
 			trace_t tr;
@@ -283,7 +402,7 @@ qboolean Walk_Think(bot_t *bot, gentity_t *ent, qboolean fighting, usercmd_t *cm
 			Leap_Start(&w->leap, &w->corners[w->next], &w->corners[w->next + 1], now);
 			return qfalse;
 		}
-		if (distance > CORNER_NEAR && (distance > CORNER_CUT || !Nav_Straight(botNav, feet, w->corners[w->next + 1].at, w->corners[w->next].how & w->corners[w->next + 1].how)))
+		if (distance > CORNER_NEAR + 10 * MIN(w->tries, 2) && (distance > CORNER_CUT || !Nav_Straight(botNav, feet, w->corners[w->next + 1].at, w->corners[w->next].how & w->corners[w->next + 1].how)))
 		{
 			break;
 		}
@@ -315,8 +434,24 @@ qboolean Walk_Think(bot_t *bot, gentity_t *ent, qboolean fighting, usercmd_t *cm
 		at[2] += FEET + 30;
 		if (flatDistance(feet, at) > 24)
 		{
-			Look_At(&bot->look, eyes, at, 0.8f);
-			bot->look.wantPitch = Com_Clamp(-25, 25, bot->look.wantPitch);
+			if (now >= bot->look.glanceTime)
+			{
+				// To the side every few seconds, seldom right behind. The careless look at where they walk.
+				bot->look.glance      = AngleNormalize180(bot->look.yaw + (rand() & 1 ? 1 : -1) * (random() < 0.15f ? 170 : 40 + 60 * random()));
+				bot->look.glanceUntil = bot->look.glanceTime ? now + 300 + rand() % 400 : 0;
+				bot->look.glanceTime  = now + 2000 + (int)(7000 * random() * (1.4f - Skill_Get(bot->level)->care));
+			}
+			if (now < bot->look.glanceUntil && distance > 100)
+			{
+				bot->look.wantYaw   = bot->look.glance;
+				bot->look.wantPitch = 0;
+				bot->look.haste     = 0.6f;
+			}
+			else
+			{
+				Look_At(&bot->look, eyes, at, 0.8f);
+				bot->look.wantPitch = Com_Clamp(-25, 25, bot->look.wantPitch);
+			}
 		}
 	}
 
@@ -326,7 +461,21 @@ qboolean Walk_Think(bot_t *bot, gentity_t *ent, qboolean fighting, usercmd_t *cm
 		w->checkTime = w->movedTime = now;
 		return qfalse;
 	}
-	checkStuck(w, ent, now);
+	checkStuck(w, ent, dir, now);
+	if (now < w->backUntil)
+	{
+		vec3_t back, to;
+
+		VectorNegate(dir, back);
+		VectorMA(feet, 40, back, to);
+		if (Nav_Straight(botNav, feet, to, NAV_WALK))
+		{
+			Walk_Press(bot->look.yaw, back, 1, cmd);
+		}
+		VectorCopy(ent->client->ps.origin, w->checkAt);
+		w->checkTime = w->movedTime = now;
+		return qfalse;
+	}
 	if (w->tries > 1 && flatDistance(feet, w->goal) < CROWDED + 20 * w->tries && touchesPlayer(ent))
 	{
 		w->going = qfalse;

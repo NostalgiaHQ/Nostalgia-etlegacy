@@ -35,6 +35,101 @@ int                aimCount;
 static objective_t before[MOST_AIMS];
 static int         nextTime;
 
+/// What moves with players beside it, and whether it does.
+static struct
+{
+	int ent, riddenMs, idleUntil, idle;
+	qboolean moved;
+	vec3_t at;
+} rides[8];
+static int rideCount;
+
+#define STANDS_STILL 9000  // ms with somebody beside it, and it has not moved: it can't
+#define LEFT_ALONE   40000 // then nobody waits beside it for this long, and twice as long each time after
+#define LEFT_LONGEST 320000
+#define IN_ITS_WAY   1000.f // a barrier this near to a vehicle is what holds it up
+
+/// Whether it is of use to stand beside a vehicle. Some can't move before something else is done, or stand before a barrier.
+static qboolean rideWorks(const gentity_t *trigger, const gentity_t *vehicle, team_t team, int now)
+{
+	const float *at = vehicle ? vehicle->r.currentOrigin : trigger->r.currentOrigin;
+	int         i, k, near = 0;
+
+	for (i = 0; i < rideCount && rides[i].ent != trigger->s.number; i++)
+	{
+	}
+	if (i == rideCount)
+	{
+		if (rideCount == ARRAY_LEN(rides))
+		{
+			return qtrue;
+		}
+		Com_Memset(&rides[i], 0, sizeof(rides[i]));
+		rides[i].ent = trigger->s.number;
+		rideCount++;
+		VectorCopy(at, rides[i].at);
+	}
+	if (Distance(at, rides[i].at) > 12)
+	{
+		VectorCopy(at, rides[i].at);
+		rides[i].riddenMs  = 0;
+		rides[i].idleUntil = 0;
+		rides[i].idle      = 0;
+		rides[i].moved     = qtrue;
+		return qtrue;
+	}
+	if (now < rides[i].idleUntil)
+	{
+		return qfalse;
+	}
+	for (k = 0; k < level.numConnectedClients; k++)
+	{
+		const gentity_t *ent = &g_entities[level.sortedClients[k]];
+
+		if (ent->health > 0 && ent->client->sess.sessionTeam == team && Act_Within(ent, trigger->r.absmin, trigger->r.absmax))
+		{
+			near++;
+		}
+	}
+	rides[i].riddenMs += near ? EVERY : 0;
+	if (rides[i].riddenMs > STANDS_STILL)
+	{
+		rides[i].riddenMs  = 0;
+		rides[i].idle      = MIN(LEFT_LONGEST, rides[i].idle ? rides[i].idle * 2 : LEFT_ALONE);
+		rides[i].idleUntil = now + rides[i].idle;
+		rides[i].moved     = rides[i].idle > LEFT_ALONE * 2 ? qfalse : rides[i].moved; // at the end of its way, it seems
+		return qfalse;
+	}
+	return qtrue;
+}
+
+/// A vehicle stands before this place, or comes to it.
+static qboolean holdsUpVehicle(const gentity_t *place)
+{
+	vec3_t middle;
+	int    i;
+
+	VectorAdd(place->r.absmin, place->r.absmax, middle);
+	VectorScale(middle, 0.5f, middle);
+	for (i = MAX_CLIENTS; i < level.num_entities; i++)
+	{
+		const gentity_t *ent = &g_entities[i];
+
+		if (ent->inuse && ent->s.eType == ET_OID_TRIGGER && ent->r.linked && (ent->spawnflags & TOI_VEHICLE) && ent != place && ent->target_ent
+		    && ent->target_ent->s.eType != ET_CONSTRUCTIBLE && Distance(ent->target_ent->r.currentOrigin, middle) < IN_ITS_WAY)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+void Aims_Reset(void)
+{
+	aimCount = rideCount = nextTime = 0;
+	Com_Memset(aims, 0, sizeof(aims));
+}
+
 static team_t other(team_t team)
 {
 	return team == TEAM_AXIS ? TEAM_ALLIES : TEAM_AXIS;
@@ -108,7 +203,53 @@ static void findSpots(objective_t *aim, int now)
 	}
 }
 
-static void fromTrigger(gentity_t *ent, int beforeCount)
+/// Something of note was done: a vehicle that could not move before may do so now.
+static void tryRidesAgain(int now)
+{
+	int i;
+
+	for (i = 0; i < rideCount; i++)
+	{
+		rides[i].idle      = 0;
+		rides[i].idleUntil = MIN(rides[i].idleUntil, now);
+		rides[i].riddenMs  = 0;
+	}
+}
+
+qboolean Aims_OnTheMove(const objective_t *aim)
+{
+	int i;
+
+	for (i = 0; i < rideCount && (aim->kind == DO_RIDE || (aim->kind == DO_BUILD && (g_entities[aim->ent].spawnflags & TOI_VEHICLE))); i++)
+	{
+		if (rides[i].moved && Distance(rides[i].at, aim->mins) < 500)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+/// What has to be repaired can't be ridden.
+static void dropBrokenRides(void)
+{
+	int i, k;
+
+	for (i = 0; i < aimCount; i++)
+	{
+		for (k = 0; k < aimCount && aims[i].kind == DO_RIDE; k++)
+		{
+			if (aims[k].kind == DO_BUILD && aims[k].team == aims[i].team && (g_entities[aims[k].ent].spawnflags & TOI_VEHICLE) && Distance(aims[k].mins, aims[i].mins) < 500)
+			{
+				aims[i] = aims[--aimCount];
+				i--;
+				break;
+			}
+		}
+	}
+}
+
+static void fromTrigger(gentity_t *ent, int beforeCount, int now)
 {
 	gentity_t *target = ent->target_ent;
 	int       team;
@@ -124,7 +265,10 @@ static void fromTrigger(gentity_t *ent, int beforeCount)
 		team = ent->spawnflags & TOI_ALLIES ? TEAM_ALLIES : TEAM_AXIS;
 		VectorCopy(ent->r.absmin, mins);
 		VectorCopy(ent->r.absmax, maxs);
-		add(DO_RIDE, team, ent, target ? target->s.number : -1, MAJOR * 0.7f, mins, maxs, beforeCount);
+		if (rideWorks(ent, target, team, now))
+		{
+			add(DO_RIDE, team, ent, target ? target->s.number : -1, MAJOR * 0.7f, mins, maxs, beforeCount);
+		}
 	}
 	if (!target)
 	{
@@ -137,9 +281,11 @@ static void fromTrigger(gentity_t *ent, int beforeCount)
 			gentity_t *thing = G_ConstructionForTeam(ent, team), *theirs = G_ConstructionForTeam(ent, other(team));
 			float     value  = ent->spawnflags & TOI_POST ? POST : ent->spawnflags & (TOI_MAIN | TOI_VEHICLE) ? MAJOR : MINOR;
 
-			if (value == MINOR && thing && !(thing->spawnflags & CONSTRUCTIBLE_INVULNERABLE) && Q_stricmpn(ent->track ? ent->track : "", "the", 3))
+			const gentity_t *any = thing ? thing : theirs;
+
+			if (value == MINOR && any && !(any->spawnflags & CONSTRUCTIBLE_INVULNERABLE) && Q_stricmpn(ent->track ? ent->track : "", "the", 3))
 			{
-				value = POST; // barriers, which have no article in their names, hold a vehicle up
+				value = holdsUpVehicle(ent) ? MAJOR * 1.2f : POST; // barriers, which have no article in their names
 			}
 			if (thing && thing->s.teamNum == team && !G_ConstructionIsFullyBuilt(thing) && !(theirs && theirs != thing && G_ConstructionIsPartlyBuilt(theirs)))
 			{
@@ -175,8 +321,9 @@ static void fromPrize(gentity_t *ent, int beforeCount)
 	{
 		return;
 	}
-	VectorCopy(ent->r.absmin, mins);
-	VectorCopy(ent->r.absmax, maxs);
+	// The game gives it to whoever comes this near (BG_PlayerTouchesItem), so also from beside the stand it lies on.
+	VectorSet(mins, ent->r.currentOrigin[0] - 30, ent->r.currentOrigin[1] - 30, ent->r.currentOrigin[2] - 80);
+	VectorSet(maxs, ent->r.currentOrigin[0] + 30, ent->r.currentOrigin[1] + 30, ent->r.currentOrigin[2] + 40);
 	add(DO_TAKE, other(owner), ent, -1, MAJOR, mins, maxs, beforeCount);
 	if (ent->flags & FL_DROPPED_ITEM)
 	{
@@ -205,7 +352,7 @@ void Aims_Update(int now)
 		}
 		if (ent->s.eType == ET_OID_TRIGGER)
 		{
-			fromTrigger(ent, beforeCount);
+			fromTrigger(ent, beforeCount, now);
 		}
 		else if (ent->s.eType == ET_ITEM && ent->item && ent->item->giType == IT_TEAM)
 		{
@@ -241,8 +388,31 @@ void Aims_Update(int now)
 			add(DO_DEFUSE, other(ent->s.teamNum), ent, -1, MAJOR * 1.4f, mins, maxs, beforeCount);
 		}
 	}
+	dropBrokenRides();
+	for (i = 0; i < beforeCount; i++)
+	{
+		int k;
+
+		for (k = 0; k < aimCount && (aims[k].ent != before[i].ent || aims[k].kind != before[i].kind || aims[k].team != before[i].team); k++)
+		{
+		}
+		if (k == aimCount && before[i].value >= MAJOR && before[i].kind != DO_DEFUSE)
+		{
+			tryRidesAgain(now); // done, or no longer asked for
+			break;
+		}
+	}
 	for (i = 0; i < aimCount; i++)
 	{
+		const qboolean isNew = aims[i].spotTime ? qfalse : qtrue;
+
 		findSpots(&aims[i], now);
+		if (isNew && aims[i].kind != DO_DEFUSE && trap_Cvar_VariableIntegerValue("bots_report"))
+		{
+			const gentity_t *ent = &g_entities[aims[i].ent];
+
+			G_Printf("bots: aim %s of the %s, %s, worth %.0f, %d places, at %.0f %.0f %.0f\n", Task_Name(aims[i].kind), aims[i].team == TEAM_AXIS ? "Axis" : "Allies",
+			         ent->track ? ent->track : ent->scriptName ? ent->scriptName : ent->classname, aims[i].value, aims[i].spotCount, (aims[i].mins[0] + aims[i].maxs[0]) / 2, (aims[i].mins[1] + aims[i].maxs[1]) / 2, aims[i].mins[2]);
+		}
 	}
 }

@@ -105,6 +105,30 @@ static void workOn(bot_t *bot, const gentity_t *ent, weapon_t with, const vec3_t
 	}
 }
 
+/// Waits at a cabinet for as long as it gives something. One for health has no ammunition, and an empty one has nothing.
+static void mend(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
+{
+	const weapon_t weapon = Fight_Weapon(ent, 800);
+	const int      has    = ent->health * 10 + (weapon == WP_NONE ? 0 : Fight_Clip(ent, weapon) + Fight_Ammo(ent, weapon));
+
+	// Not in the task: that one is made anew every other second.
+	if (has > bot->mendHas || now - bot->mendSeen > 3000)
+	{
+		bot->mendSince = now;
+	}
+	bot->mendHas  = has;
+	bot->mendSeen = now;
+	if (now - bot->mendSince > 2200)
+	{
+		bot->mendTime  = now + 20000;
+		bot->thinkTime = 0;
+	}
+	if (!Act_Within(ent, g_entities[bot->task.ent].r.absmin, g_entities[bot->task.ent].r.absmax))
+	{
+		closeIn(bot, ent, bot->task.at, 8, cmd);
+	}
+}
+
 static qboolean build(bot_t *bot, gentity_t *ent, usercmd_t *cmd)
 {
 	gentity_t *thing = &g_entities[bot->task.target];
@@ -324,7 +348,7 @@ qboolean Act_Early(const bot_t *bot, const gentity_t *ent)
 
 qboolean Act_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 {
-	if (!bot->walk.going && (bot->task.kind < DO_RIDE || bot->task.kind == DO_MEND))
+	if (!bot->walk.going && bot->task.kind < DO_RIDE)
 	{
 		vec3_t at;
 
@@ -351,9 +375,13 @@ qboolean Act_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 		return give(bot, ent, WP_MEDKIT, cmd);
 	case DO_SUPPLY:
 		return give(bot, ent, WP_AMMO, cmd);
+	case DO_MEND:
+		mend(bot, ent, cmd, now);
+		return qtrue;
 	case DO_COVER:
 	case DO_GUARD:
 	case DO_RIDE:
+	case DO_ESCORT:
 		return bot->walk.going ? qfalse : watch(bot, ent, cmd, now);
 	default:
 		return qfalse;

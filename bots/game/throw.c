@@ -15,24 +15,56 @@
 #define THROW_FAR   900.f
 #define BLAST       260.f  // of a hand grenade, with some to spare
 #define DYNAMITE    430.f
-#define SPARED      280.f  // no comrade may be this near to where it lands
+#define SPARED      330.f  // no comrade may be this near to where it lands
 #define GRAVITY     800.f
 #define FLIGHT      0.08f  // seconds between two looks along the arc
 #define LONGEST     3.2f   // seconds it may fly and roll
 #define BOUNCE      0.35f  // of its speed is left after each bounce
 #define OFF_BY      130.f  // comes to rest this near to where it should: good enough
+#define STRIKE_NEAR 520.f  // bombs fall along a line across the way it was thrown
+#define STRIKE_SPARES 520.f
+#define SMOKE_NEAR  300.f
+#define RIFLE_NEAR  420.f
+#define RIFLE_FAR   2200.f
+#define RIFLE_SPEED 2000.f
+#define RIFLE_ARMED 0.75f  // seconds; the first thing it touches after that sets it off
 #define HOLD_LONGEST 6000  // ms for the whole throw, else something went wrong
+
+/// Where throws came to nothing, for the report.
+static int asked, noGrenade, noMark, noArc, thrown, strikes, smokes, rifles;
+
+void Throw_Report(void)
+{
+	if (asked)
+	{
+		G_Printf("bots: grenades: asked %d times, had none %d, nobody to throw at %d, no arc %d, thrown %d; air strikes %d, smoke %d, rifle grenades %d\n", asked, noGrenade, noMark, noArc, thrown, strikes, smokes, rifles);
+	}
+	asked = noGrenade = noMark = noArc = thrown = strikes = smokes = rifles = 0;
+}
 
 static weapon_t grenadeOf(const gentity_t *ent)
 {
 	const weapon_t weapon = ent->client->sess.sessionTeam == TEAM_AXIS ? WP_GRENADE_LAUNCHER : WP_GRENADE_PINEAPPLE;
 
-	return COM_BitCheck(ent->client->ps.weapons, weapon) && Fight_Clip(ent, weapon) > 0 ? weapon : WP_NONE;
+	return COM_BitCheck(ent->client->ps.weapons, weapon) && Fight_Held(ent, weapon) > 0 ? weapon : WP_NONE;
+}
+
+/// The grenade on the engineer's rifle.
+static weapon_t rifleOf(const gentity_t *ent)
+{
+	const weapon_t weapon = ent->client->sess.sessionTeam == TEAM_AXIS ? WP_GPG40 : WP_M7;
+
+	return Act_Charged(ent, weapon) && Fight_Held(ent, weapon) > 0 && Fight_Clip(ent, GetWeaponTableData(weapon)->weapAlts) > 0 ? weapon : WP_NONE;
+}
+
+static qboolean isRifle(weapon_t weapon)
+{
+	return GetWeaponTableData(weapon)->type & WEAPON_TYPE_RIFLENADE ? qtrue : qfalse;
 }
 
 /// Where a grenade comes to rest that is thrown with this view, and after how long. It flies and bounces as the game makes it,
 /// which throws harder the higher one looks.
-static qboolean follow(const gentity_t *ent, const vec3_t eyes, float yaw, float pitch, vec3_t out, float *seconds)
+static qboolean follow(const gentity_t *ent, qboolean rifle, const vec3_t eyes, float yaw, float pitch, vec3_t out, float *seconds)
 {
 	static const vec3_t mins = { -4, -4, 0 }, maxs = { 4, 4, 6 };
 	const float         up   = pitch < 0 ? 1 - MIN(-pitch, 30) / 30 : 1;
@@ -43,7 +75,14 @@ static qboolean follow(const gentity_t *ent, const vec3_t eyes, float yaw, float
 
 	VectorSet(angles, pitch, yaw, 0);
 	AngleVectors(angles, way, NULL, NULL);
-	way[2] += 0.5f * up;
+	if (rifle)
+	{
+		speed = RIFLE_SPEED;
+	}
+	else
+	{
+		way[2] += 0.5f * up;
+	}
 	VectorNormalize(way);
 	VectorMA(eyes, 8, way, from);
 	from[2] -= 8;
@@ -59,9 +98,15 @@ static qboolean follow(const gentity_t *ent, const vec3_t eyes, float yaw, float
 			return qfalse;
 		}
 		VectorCopy(tr.endpos, from);
+		if (tr.fraction < 1 && rifle && time >= RIFLE_ARMED)
+		{
+			break;
+		}
 		if (tr.fraction < 1)
 		{
-			VectorMA(way, -2 * DotProduct(way, tr.plane.normal), tr.plane.normal, way);
+			const float into = DotProduct(way, tr.plane.normal); // first: VectorMA works its number out again for each part
+
+			VectorMA(way, -2 * into, tr.plane.normal, way);
 			VectorScale(way, BOUNCE, way);
 			if (tr.plane.normal[2] > 0.2f && VectorLengthSquared(way) < Square(70))
 			{
@@ -88,16 +133,32 @@ static qboolean reaches(const vec3_t from, const vec3_t feet)
 	return tr.fraction == 1.f ? qtrue : qfalse;
 }
 
-/// Nobody of its own side stands near there.
-static qboolean spares(const gentity_t *ent, const vec3_t at)
+/// Nobody of its own side is near there, or will be by the time it goes off.
+static qboolean spares(const gentity_t *ent, const vec3_t at, float radius)
 {
-	int i;
+	int i, k;
 
 	for (i = 0; i < level.numConnectedClients; i++)
 	{
-		const gentity_t *other = &g_entities[level.sortedClients[i]];
+		const int       num    = level.sortedClients[i];
+		const gentity_t *other = &g_entities[num];
+		const bot_t     *mate  = &bots[num];
 
-		if (other->health > 0 && other->client->sess.sessionTeam == ent->client->sess.sessionTeam && Distance(other->client->ps.origin, at) < SPARED)
+		if (other->health <= 0 || other->client->sess.sessionTeam != ent->client->sess.sessionTeam)
+		{
+			continue;
+		}
+		for (k = 0; k < 3; k++)
+		{
+			vec3_t soon;
+
+			VectorMA(other->client->ps.origin, 1.5f * k, other->client->ps.velocity, soon);
+			if (Distance(soon, at) < radius)
+			{
+				return qfalse;
+			}
+		}
+		if (mate->ours && other != ent && mate->walk.going && Distance(mate->walk.goal, at) < radius && Distance(other->client->ps.origin, at) < 1100)
 		{
 			return qfalse;
 		}
@@ -106,7 +167,7 @@ static qboolean spares(const gentity_t *ent, const vec3_t at)
 }
 
 /// Someone worth a grenade: gone behind something a moment ago, or standing with others.
-static qboolean findMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int now)
+static qboolean findMark(const bot_t *bot, const gentity_t *ent, qboolean rifle, vec3_t out, int now)
 {
 	int i, k;
 
@@ -117,7 +178,7 @@ static qboolean findMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int
 		const float   away   = Distance(sight->at, ent->client->ps.origin);
 		int           near   = 0;
 
-		if (!sight->seenTime || away < THROW_NEAR || away > THROW_FAR)
+		if (!sight->seenTime || away < (rifle ? RIFLE_NEAR : THROW_NEAR) || away > (rifle ? RIFLE_FAR : THROW_FAR))
 		{
 			continue;
 		}
@@ -128,11 +189,11 @@ static qboolean findMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int
 				near++;
 			}
 		}
-		if ((!sight->sees && ago > 400 && ago < 4000) || (near && ago < 2000))
+		if ((!sight->sees && ago > 400 && ago < 4000) || (near && ago < 2000) || (rifle && sight->sees && away > 600))
 		{
 			VectorCopy(sight->at, out);
 			out[2] -= FEET;
-			if (spares(ent, out))
+			if (spares(ent, out, SPARED))
 			{
 				return qtrue;
 			}
@@ -141,7 +202,79 @@ static qboolean findMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int
 	return qfalse;
 }
 
-static qboolean plan(bot_t *bot, const gentity_t *ent, const vec3_t mark, int now)
+qboolean Throw_OpenAbove(const vec3_t at)
+{
+	vec3_t  from, up;
+	trace_t tr;
+
+	VectorCopy(at, from);
+	VectorCopy(at, up);
+	from[2] += 16;
+	up[2]   += 8192;
+	trap_Trace(&tr, from, NULL, NULL, up, ENTITYNUM_NONE, MASK_SHOT);
+	return tr.fraction == 1.f || (tr.surfaceFlags & SURF_NOIMPACT) ? qtrue : qfalse;
+}
+
+/// Where planes are worth calling: at two or more it knows of, or at what the enemy holds or wants while some are there.
+static qboolean findStrike(const bot_t *bot, const gentity_t *ent, vec3_t out, int now)
+{
+	int i, k;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		const sight_t *sight = &bot->sight[i];
+		const float   away   = Distance(sight->at, ent->client->ps.origin);
+		int           near   = 0;
+
+		if (!sight->seenTime || now - sight->seenTime > 5000 || away < STRIKE_NEAR || away > THROW_FAR + 150)
+		{
+			continue;
+		}
+		for (k = 0; k < level.maxclients; k++)
+		{
+			near += k != i && bot->sight[k].seenTime && now - bot->sight[k].seenTime < 5000 && Distance(bot->sight[k].at, sight->at) < 420 ? 1 : 0;
+		}
+		if (near || Team_IsMainPlace(sight->at, 500))
+		{
+			VectorCopy(sight->at, out);
+			out[2] -= FEET;
+			if (Throw_OpenAbove(out) && spares(ent, out, STRIKE_SPARES))
+			{
+				return qtrue;
+			}
+		}
+	}
+	return qfalse;
+}
+
+/// Smoke goes between what its side is about to do in the open and the ones who watch it.
+static qboolean findSmoke(const bot_t *bot, const gentity_t *ent, vec3_t out)
+{
+	const objective_t *aim  = Team_Main(ent->client->sess.sessionTeam);
+	const int         enemy = ent->client->sess.sessionTeam == TEAM_AXIS ? 1 : 0;
+	float             away;
+	int               i, mates = 0;
+
+	if (!aim || !bot->attacks || (aim->kind != DO_BLOW && aim->kind != DO_TAKE && aim->kind != DO_BUILD) || aim->away[enemy] < 0)
+	{
+		return qfalse;
+	}
+	for (i = 0; i < 3; i++)
+	{
+		out[i] = (aim->mins[i] + aim->maxs[i]) / 2 * 0.75f + aim->from[enemy][i] * 0.25f;
+	}
+	out[2] = aim->mins[2];
+	away   = Distance(out, ent->client->ps.origin);
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const gentity_t *mate = &g_entities[level.sortedClients[i]];
+
+		mates += mate != ent && mate->health > 0 && mate->client->sess.sessionTeam == ent->client->sess.sessionTeam && Distance(mate->client->ps.origin, out) < 1400 ? 1 : 0;
+	}
+	return mates && away > SMOKE_NEAR && away < THROW_FAR ? qtrue : qfalse; // of use only with somebody to go through it
+}
+
+static qboolean plan(bot_t *bot, const gentity_t *ent, weapon_t weapon, const vec3_t mark, int now)
 {
 	const skill_t *skill = Skill_Get(bot->level);
 	toss_t        *toss  = &bot->toss;
@@ -152,12 +285,30 @@ static qboolean plan(bot_t *bot, const gentity_t *ent, const vec3_t mark, int no
 	See_Eyes(ent, eyes);
 	VectorSubtract(mark, eyes, way);
 	middle = RAD2DEG(atan2(way[1], way[0]));
-	for (i = 0; i < 5 && best > OFF_BY * 0.5f; i++)
+	if (isRifle(weapon))
+	{
+		// Flat, by the rule for a thrown body; a little higher and lower as well, for what stands in between.
+		const float flat = (float)sqrt(way[0] * way[0] + way[1] * way[1]), v2 = RIFLE_SPEED * RIFLE_SPEED;
+		const float root = v2 * v2 - GRAVITY * (GRAVITY * flat * flat + 2 * way[2] * v2);
+		const float base = root > 0 ? -RAD2DEG(atan2(v2 - sqrt(root), GRAVITY * flat)) : -45;
+
+		for (i = 0; i < 9 && best > OFF_BY * 0.4f; i++)
+		{
+			pitch = base + (i & 1 ? -0.6f : 0.6f) * ((i + 1) / 2);
+			if (follow(ent, qtrue, eyes, middle, pitch, lands, &seconds) && Distance(lands, mark) < best && Distance(lands, ent->client->ps.origin) > RIFLE_NEAR * 0.8f && reaches(lands, mark))
+			{
+				best        = Distance(lands, mark);
+				toss->yaw   = middle;
+				toss->pitch = pitch;
+			}
+		}
+	}
+	for (i = 0; i < 5 && best > OFF_BY * 0.5f && !isRifle(weapon); i++)
 	{
 		yaw = middle + (i & 1 ? 8 : -8) * ((i + 1) / 2); // straight there, else off a wall
 		for (pitch = -45; pitch <= 35; pitch += 8)
 		{
-			if (follow(ent, eyes, yaw, pitch, lands, &seconds) && Distance(lands, mark) < best && Distance(lands, ent->client->ps.origin) > THROW_NEAR * 0.8f && reaches(lands, mark))
+			if (follow(ent, qfalse, eyes, yaw, pitch, lands, &seconds) && Distance(lands, mark) < best && Distance(lands, ent->client->ps.origin) > THROW_NEAR * 0.8f && reaches(lands, mark))
 			{
 				best        = Distance(lands, mark);
 				toss->yaw   = yaw;
@@ -170,14 +321,19 @@ static qboolean plan(bot_t *bot, const gentity_t *ent, const vec3_t mark, int no
 	{
 		return qfalse;
 	}
-	// The practised hold it for a while, so that nobody has time to run.
-	toss->fuse   = MIN(3600, toss->fuse + (skill->care > 0.5f ? 200 + (int)(1500 * (1 - skill->care)) : 3000));
-	toss->yaw   += crandom() * skill->error;
-	toss->pitch += crandom() * skill->error * 0.5f;
-	toss->weapon = grenadeOf(ent);
+	// The practised hold a grenade for a while, so that nobody has time to run. The others go at once.
+	toss->fuse   = weapon != grenadeOf(ent) ? 0 : MIN(3600, toss->fuse + (skill->care > 0.5f ? 200 + (int)(1500 * (1 - skill->care)) : 3000));
+	toss->yaw   += crandom() * skill->error * (isRifle(weapon) ? 0.4f : 1);
+	toss->pitch += crandom() * skill->error * (isRifle(weapon) ? 0.15f : 0.5f);
+	toss->weapon = weapon;
 	toss->since  = now;
 	toss->held   = qfalse;
 	return qtrue;
+}
+
+static qboolean aligned(const bot_t *bot, float degrees)
+{
+	return fabs(AngleNormalize180(bot->look.yaw - bot->toss.yaw)) + fabs(bot->look.pitch - bot->toss.pitch) < degrees ? qtrue : qfalse;
 }
 
 qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
@@ -194,10 +350,42 @@ qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 			return qfalse;
 		}
 		toss->nextTime = now + 500 + rand() % 500;
-		if (random() > skill->care * 0.6f || grenadeOf(ent) == WP_NONE || !findMark(bot, ent, mark, now) || !plan(bot, ent, mark, now))
+		if (random() > skill->care * 0.6f)
 		{
 			return qfalse;
 		}
+		if (Act_Charged(ent, WP_SMOKE_MARKER) && G_AvailableAirstrike((gentity_t *)ent) && findStrike(bot, ent, mark, now) && plan(bot, ent, WP_SMOKE_MARKER, mark, now))
+		{
+			strikes++;
+			return qtrue;
+		}
+		if (Act_Charged(ent, WP_SMOKE_BOMB) && random() < 0.5f && findSmoke(bot, ent, mark) && plan(bot, ent, WP_SMOKE_BOMB, mark, now))
+		{
+			smokes++;
+			return qtrue;
+		}
+		if (rifleOf(ent) != WP_NONE && findMark(bot, ent, qtrue, mark, now) && plan(bot, ent, rifleOf(ent), mark, now))
+		{
+			rifles++;
+			return qtrue;
+		}
+		asked++;
+		if (grenadeOf(ent) == WP_NONE)
+		{
+			noGrenade++;
+			return qfalse;
+		}
+		if (!findMark(bot, ent, qfalse, mark, now))
+		{
+			noMark++;
+			return qfalse;
+		}
+		if (!plan(bot, ent, grenadeOf(ent), mark, now))
+		{
+			noArc++;
+			return qfalse;
+		}
+		thrown++;
 		if (trap_Cvar_VariableIntegerValue("bots_report"))
 		{
 			G_Printf("bots: %d did throw, %.0f away\n", (int)(ent - g_entities), Distance(mark, ps->origin));
@@ -215,6 +403,25 @@ qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 	cmd->weapon         = toss->weapon;
 	cmd->wbuttons      &= ~WBUTTON_RELOAD;
 	cmd->buttons       &= ~BUTTON_ATTACK;
+	if (isRifle(toss->weapon))
+	{
+		const weapon_t rifle = GetWeaponTableData(toss->weapon)->weapAlts;
+
+		if (ps->weapon != rifle && ps->weapon != toss->weapon)
+		{
+			cmd->weapon = rifle; // first the rifle, then what goes on it
+		}
+		if (rifleOf(ent) != toss->weapon)
+		{
+			toss->weapon   = WP_NONE; // gone
+			toss->nextTime = now + 1000;
+		}
+		else if (ps->weapon == toss->weapon && ps->weaponstate == WEAPON_READY && aligned(bot, 1.5f))
+		{
+			cmd->buttons |= BUTTON_ATTACK;
+		}
+		return qtrue;
+	}
 	if (ps->weapon != toss->weapon)
 	{
 		return qtrue;
@@ -224,7 +431,11 @@ qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 		toss->held = qtrue;
 	}
 	// Holds it until it is time and the arm points the right way; not for too long, whatever happens.
-	if (!toss->held || ps->grenadeTimeLeft > MAX(toss->fuse, 900) || (ps->grenadeTimeLeft > 1200 && fabs(AngleNormalize180(bot->look.yaw - toss->yaw)) + fabs(bot->look.pitch - toss->pitch) > 5))
+	if (!toss->held && !toss->fuse && !aligned(bot, 5))
+	{
+		return qtrue; // these go at once: aims first
+	}
+	if (!toss->held || (toss->fuse && ps->grenadeTimeLeft > MAX(toss->fuse, 900)) || (ps->grenadeTimeLeft > 1200 && fabs(AngleNormalize180(bot->look.yaw - toss->yaw)) + fabs(bot->look.pitch - toss->pitch) > 5))
 	{
 		cmd->buttons |= BUTTON_ATTACK;
 	}
@@ -256,6 +467,10 @@ qboolean Throw_Flee(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 		if (thing->methodOfDeath == MOD_GRENADE_LAUNCHER || thing->methodOfDeath == MOD_GRENADE_PINEAPPLE)
 		{
 			radius = now - thing->s.pos.trTime > skill->reaction ? BLAST : 0;
+		}
+		else if (thing->s.weapon == WP_SMOKE_MARKER)
+		{
+			radius = STRIKE_SPARES; // both sides see the coloured smoke
 		}
 		else
 		{

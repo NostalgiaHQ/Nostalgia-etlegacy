@@ -274,7 +274,7 @@ int main(int argc, char **argv)
 		static navCorner_t corners[1024];
 		int whole = 0;
 		start = now();
-		const navWalker_t who = { NAV_ALL, 0, 0 };
+		const navWalker_t who = { NAV_ALL, 0, 0, nullptr, 0 };
 		float length = 0;
 		const int n = Nav_Path(nav, a, b, &who, corners, 1024, &whole, &length);
 		const double took = now() - start;

@@ -1,0 +1,358 @@
+/*
+ * Nostalgia: bots for ET: Legacy
+ * Copyright (C) 2026 Tautvydas Derzinskas
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation, version 3. It comes with NO WARRANTY; see COPYING.txt.
+ */
+/**
+ * @file heavy.c
+ * @brief The soldier's heavy weapons: the rocket, the machine gun that is set up lying down, and the mortar.
+ */
+#include "bots.h"
+
+#define ROCKET_SPEED  2500.f
+#define ROCKET_SPIN   750   // ms between the trigger and the shot; the game's DELAY_HW
+#define ROCKET_NEAR   380.f // nearer than this it would hurt the one who fires
+#define ROCKET_FAR    2600.f
+#define ROCKET_SPARES 340.f
+#define ROCKET_LONG   4000  // ms for the whole shot, else something went wrong
+#define GUN_ARC       19.f  // degrees to either side that the set-up gun can turn
+#define GUN_CLEAR     500.f // it has to see at least this far from down there
+#define GUN_HOT       0.8f  // lets it cool from here on
+
+#define TUBE_NEAR     1100.f // of the mortar
+#define TUBE_FAR      6000.f
+#define TUBE_SPARES   520.f
+#define TUBE_ARC      27.f
+#define TUBE_NEWS     7000  // ms for which it is worth firing at where someone was seen
+#define TUBE_PATIENCE 9000  // ms without anything to fire at before it packs up
+
+static weapon_t rocketOf(const gentity_t *ent)
+{
+	const weapon_t weapon = ent->client->sess.sessionTeam == TEAM_AXIS ? WP_PANZERFAUST : WP_BAZOOKA;
+
+	return Act_Charged(ent, weapon) && Fight_Held(ent, weapon) > 0 ? weapon : WP_NONE;
+}
+
+static qboolean mateNear(const gentity_t *ent, const vec3_t at, float radius)
+{
+	int i;
+
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const gentity_t *mate = &g_entities[level.sortedClients[i]];
+
+		if (mate != ent && mate->health > 0 && mate->client->sess.sessionTeam == ent->client->sess.sessionTeam && Distance(mate->client->ps.origin, at) < radius)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+/// The ground at someone's feet, where he will be when the rocket arrives. It has to get there without hitting anything first.
+static qboolean rocketAt(const bot_t *bot, const gentity_t *ent, int num, int wait, vec3_t out)
+{
+	const sight_t *sight = &bot->sight[num];
+	const float   away   = Distance(sight->at, ent->client->ps.origin);
+	vec3_t        eyes;
+	trace_t       tr;
+
+	if (away < ROCKET_NEAR || away > ROCKET_FAR)
+	{
+		return qfalse;
+	}
+	See_Eyes(ent, eyes);
+	VectorMA(sight->at, MIN(1.2f, wait / 1000.f + away / ROCKET_SPEED) * 0.8f, sight->speed, out); // people turn
+	out[2] = sight->at[2] - FEET + 6;
+	trap_Trace(&tr, eyes, NULL, NULL, out, ent->s.number, MASK_MISSILESHOT);
+	if (tr.fraction * Distance(eyes, out) < ROCKET_NEAR || (tr.entityNum != num && Distance(tr.endpos, out) > 90))
+	{
+		return qfalse;
+	}
+	return mateNear(ent, tr.endpos, ROCKET_SPARES) ? qfalse : qtrue;
+}
+
+/// Fires a rocket when one is of use. Returns qtrue while it is at it.
+static qboolean rocket(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
+{
+	const skill_t *skill = Skill_Get(bot->level);
+	heavy_t       *heavy = &bot->heavy;
+	vec3_t        eyes, at;
+
+	if (!heavy->rocket)
+	{
+		if (now < heavy->nextTime || bot->enemy < 0 || !bot->sight[bot->enemy].sees || bot->walk.leap.going || ent->waterlevel > 1)
+		{
+			return qfalse;
+		}
+		heavy->nextTime = now + 300 + rand() % 400;
+		if (rocketOf(ent) == WP_NONE || random() > 0.3f + 0.6f * skill->care || !rocketAt(bot, ent, bot->enemy, ROCKET_SPIN, at))
+		{
+			return qfalse;
+		}
+		heavy->rocket = rocketOf(ent);
+		heavy->mark   = bot->enemy;
+		heavy->since  = now;
+		heavy->fired  = 0;
+		heavy->off[0] = crandom() * skill->error * 0.6f;
+		heavy->off[1] = crandom() * skill->error * 0.3f;
+	}
+	if (now - heavy->since > ROCKET_LONG || rocketOf(ent) == WP_NONE || Distance(bot->sight[heavy->mark].at, ent->client->ps.origin) < ROCKET_NEAR * 0.8f)
+	{
+		heavy->rocket   = WP_NONE; // gone, or no longer wise
+		heavy->nextTime = now + 1500;
+		return qfalse;
+	}
+	See_Eyes(ent, eyes);
+	cmd->weapon    = heavy->rocket;
+	cmd->wbuttons &= ~WBUTTON_RELOAD;
+	cmd->buttons  &= ~BUTTON_ATTACK;
+	if (!rocketAt(bot, ent, heavy->mark, heavy->fired ? MAX(0, ROCKET_SPIN - (now - heavy->fired)) : ROCKET_SPIN, at))
+	{
+		if (!heavy->fired || mateNear(ent, bot->sight[heavy->mark].at, ROCKET_SPARES))
+		{
+			heavy->fired = 0; // lets go of the trigger: the shot is off
+			return qtrue;
+		}
+	}
+	Look_At(&bot->look, eyes, at, 1);
+	bot->look.wantYaw   += heavy->off[0];
+	bot->look.wantPitch += heavy->off[1];
+	if (ent->client->ps.weapon == heavy->rocket && (heavy->fired || Look_Off(&bot->look, eyes, at) < 4 + skill->error))
+	{
+		heavy->fired  = heavy->fired ? heavy->fired : now;
+		cmd->buttons |= BUTTON_ATTACK;
+	}
+	return qtrue;
+}
+
+static weapon_t gunOf(const gentity_t *ent)
+{
+	const weapon_t weapon = ent->client->sess.sessionTeam == TEAM_AXIS ? WP_MOBILE_MG42 : WP_MOBILE_BROWNING;
+
+	return COM_BitCheck(ent->client->ps.weapons, weapon) && Fight_Held(ent, weapon) > 0 ? weapon : WP_NONE;
+}
+
+/// From down there it sees far enough the way it has to watch.
+static qboolean clearBelow(const gentity_t *ent, const vec3_t watch)
+{
+	vec3_t  from, way, to;
+	trace_t tr;
+
+	VectorCopy(ent->client->ps.origin, from);
+	from[2] += -FEET + 14;
+	VectorSubtract(watch, from, way);
+	way[2] = MAX(-60, MIN(60, way[2]));
+	VectorNormalize(way);
+	VectorMA(from, GUN_CLEAR, way, to);
+	trap_Trace(&tr, from, NULL, NULL, to, ent->s.number, MASK_SHOT);
+	return tr.fraction == 1.f || tr.entityNum < MAX_CLIENTS ? qtrue : qfalse;
+}
+
+/// Lies down behind the gun while it holds a place, and gets up again when there is something else to do.
+static qboolean gun(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
+{
+	const playerState_t *ps    = &ent->client->ps;
+	heavy_t             *heavy = &bot->heavy;
+	const weapon_t      weapon = gunOf(ent);
+	const weapon_t      set    = weapon == WP_NONE ? WP_NONE : GetWeaponTableData(weapon)->weapAlts;
+	const qboolean      isSet  = ps->weapon == WP_MOBILE_MG42_SET || ps->weapon == WP_MOBILE_BROWNING_SET ? qtrue : qfalse;
+	const qboolean      lies   = ps->eFlags & EF_PRONE ? qtrue : qfalse;
+	const qboolean      holds  = !bot->walk.going && (bot->task.kind == DO_GUARD || bot->task.kind == DO_COVER) ? qtrue : qfalse;
+	const float         *watch = bot->enemy >= 0 ? bot->sight[bot->enemy].at : bot->task.watch;
+	vec3_t              eyes, way;
+	float               yaw;
+
+	if (!isSet && !lies && (weapon == WP_NONE || !holds || now < heavy->gunTime))
+	{
+		return qfalse;
+	}
+	See_Eyes(ent, eyes);
+	VectorSubtract(watch, eyes, way);
+	yaw = RAD2DEG(atan2(way[1], way[0]));
+	if (!isSet && !lies && (VectorCompare(watch, vec3_origin) || !clearBelow(ent, watch)))
+	{
+		heavy->gunTime = now + 3000;
+		return qfalse;
+	}
+	cmd->wbuttons &= ~WBUTTON_RELOAD;
+	cmd->upmove    = 0;
+	if (weapon == WP_NONE || !holds || (isSet && fabs(AngleNormalize180(yaw - heavy->gunYaw)) > GUN_ARC) || now - bot->hurtTime < 400)
+	{
+		// Takes the gun up first; then it can stand.
+		heavy->gunTime = now + 2500;
+		if (isSet)
+		{
+			cmd->weapon = GetWeaponTableData(ps->weapon)->weapAlts;
+		}
+		else
+		{
+			cmd->upmove = 127;
+		}
+		return qtrue;
+	}
+	cmd->weapon = isSet || lies ? set : weapon;
+	if (!lies)
+	{
+		bot->look.wantYaw = yaw;
+		if (ps->weapon == weapon && ps->weaponstate == WEAPON_READY && fabs(AngleNormalize180(bot->look.yaw - yaw)) < 6)
+		{
+			cmd->wbuttons |= WBUTTON_PRONE;
+			heavy->gunTime = now + 1500; // no room to lie down here: later
+			heavy->gunYaw  = yaw;
+		}
+		return qtrue;
+	}
+	if (!isSet)
+	{
+		cmd->buttons &= ~BUTTON_ATTACK;
+		return qtrue;
+	}
+	if (ps->curWeapHeat > 255 * GUN_HOT || (heavy->cools && ps->curWeapHeat > 100))
+	{
+		heavy->cools  = qtrue;
+		cmd->buttons &= ~BUTTON_ATTACK;
+	}
+	else
+	{
+		heavy->cools = qfalse;
+	}
+	if (!Fight_Clip(ent, weapon))
+	{
+		cmd->wbuttons |= WBUTTON_RELOAD;
+	}
+	return qtrue;
+}
+
+static weapon_t tubeOf(const gentity_t *ent)
+{
+	const weapon_t weapon = ent->client->sess.sessionTeam == TEAM_AXIS ? WP_MORTAR2 : WP_MORTAR;
+
+	return COM_BitCheck(ent->client->ps.weapons, weapon) && Fight_Held(ent, weapon) > 0 ? weapon : WP_NONE;
+}
+
+/// The view with which a shell comes down there. The game fires 60 degrees above the view, forward twice as hard as up.
+static qboolean tubeView(const gentity_t *ent, const vec3_t at, float *yaw, float *pitch)
+{
+	const float *from = ent->client->ps.origin;
+	const float flat  = (float)sqrt(Square(at[0] - from[0]) + Square(at[1] - from[1])), high = at[2] - from[2];
+	float       best  = 120, up;
+
+	for (up = 46; up <= 86; up += 0.5f)
+	{
+		const float rise = 1650 * sin(DEG2RAD(up)), root = rise * rise - 1600 * high;
+		const float off  = root < 0 ? 1e9f : fabs(3300 * cos(DEG2RAD(up)) * (rise + (float)sqrt(root)) / 800 - flat);
+
+		if (off < best)
+		{
+			best   = off;
+			*pitch = 60 - up;
+		}
+	}
+	*yaw = RAD2DEG(atan2(at[1] - from[1], at[0] - from[0]));
+	return best < 120 ? qtrue : qfalse;
+}
+
+/// Where it is worth sending a shell: at someone its side saw a moment ago, under the open sky, best where several are.
+static qboolean tubeMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int now)
+{
+	const heavy_t *heavy = &bot->heavy;
+	const weapon_t held  = ent->client->ps.weapon;
+	const qboolean isSet = held == WP_MORTAR_SET || held == WP_MORTAR2_SET ? qtrue : qfalse;
+	float          most  = 0;
+	int            i, k;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		const sight_t *sight = &bot->sight[i];
+		const float   away   = Distance(sight->at, ent->client->ps.origin);
+		float         value  = Team_IsMainPlace(sight->at, 600) ? 2 : 1, yaw, pitch;
+
+		if (!sight->seenTime || now - sight->seenTime > TUBE_NEWS || away < TUBE_NEAR || away > TUBE_FAR || !tubeView(ent, sight->at, &yaw, &pitch)
+		    || (isSet && fabs(AngleNormalize180(yaw - heavy->gunYaw)) > TUBE_ARC))
+		{
+			continue;
+		}
+		for (k = 0; k < level.maxclients; k++)
+		{
+			value += k != i && bot->sight[k].seenTime && now - bot->sight[k].seenTime < TUBE_NEWS && Distance(bot->sight[k].at, sight->at) < 400 ? 1 : 0;
+		}
+		if (value > most && !mateNear(ent, sight->at, TUBE_SPARES) && Throw_OpenAbove(sight->at))
+		{
+			most = value;
+			VectorCopy(sight->at, out);
+		}
+	}
+	return most > 0 ? qtrue : qfalse;
+}
+
+/// Sets the mortar up where the sky is open, and fires at what the others see.
+static qboolean tube(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
+{
+	const playerState_t *ps    = &ent->client->ps;
+	const skill_t       *skill = Skill_Get(bot->level);
+	heavy_t             *heavy = &bot->heavy;
+	const weapon_t      weapon = tubeOf(ent);
+	const qboolean      isSet  = ps->weapon == WP_MORTAR_SET || ps->weapon == WP_MORTAR2_SET ? qtrue : qfalse;
+	const qboolean      close  = now - bot->hurtTime < 800 || (bot->enemy >= 0 && bot->sight[bot->enemy].sees && Distance(bot->sight[bot->enemy].at, ps->origin) < TUBE_NEAR) ? qtrue : qfalse;
+	vec3_t              at;
+	float               yaw, pitch;
+
+	if (!isSet && (weapon == WP_NONE || close || now < heavy->gunTime || bot->walk.leap.going || ps->groundEntityNum == ENTITYNUM_NONE || ent->waterlevel > 0))
+	{
+		return qfalse;
+	}
+	if (weapon != WP_NONE && !close && (isSet || Throw_OpenAbove(ps->origin)) && tubeMark(bot, ent, at, now) && tubeView(ent, at, &yaw, &pitch))
+	{
+		heavy->tubeTime = now;
+		if (!isSet || heavy->tubeNext <= now)
+		{
+			// One guess for each shell: how far off it is, is the bot's skill.
+			heavy->tubeNext = now + 3000;
+			heavy->off[0]   = crandom() * skill->error * 0.5f;
+			heavy->off[1]   = crandom() * skill->error * 0.35f;
+		}
+		bot->look.wantYaw   = yaw + heavy->off[0];
+		bot->look.wantPitch = pitch + heavy->off[1];
+		bot->look.haste     = 0.8f;
+	}
+	else if (!isSet)
+	{
+		heavy->gunTime = now + 1500 + rand() % 1500;
+		return qfalse;
+	}
+	cmd->buttons  &= ~BUTTON_ATTACK;
+	cmd->wbuttons &= ~WBUTTON_RELOAD;
+	cmd->upmove    = 0;
+	if (close || weapon == WP_NONE || now - heavy->tubeTime > TUBE_PATIENCE)
+	{
+		cmd->weapon    = isSet ? GetWeaponTableData(ps->weapon)->weapAlts : cmd->weapon; // packs up
+		heavy->gunTime = now + 4000;
+		return isSet;
+	}
+	if (!isSet)
+	{
+		const qboolean ready = ps->weapon == weapon && fabs(AngleNormalize180(bot->look.yaw - bot->look.wantYaw)) + fabs(bot->look.pitch - bot->look.wantPitch) < 4 ? qtrue : qfalse;
+
+		cmd->weapon   = ready ? GetWeaponTableData(weapon)->weapAlts : weapon;
+		heavy->gunYaw = bot->look.yaw;
+		return qtrue;
+	}
+	cmd->weapon = ps->weapon;
+	if (now == heavy->tubeTime && Act_Charged(ent, ps->weapon) && fabs(AngleNormalize180(bot->look.yaw - bot->look.wantYaw)) + fabs(bot->look.pitch - bot->look.wantPitch) < 1.2f)
+	{
+		cmd->buttons |= BUTTON_ATTACK;
+	}
+	return qtrue;
+}
+
+qboolean Heavy_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
+{
+	if (ent->client->sess.playerType != PC_SOLDIER)
+	{
+		return qfalse;
+	}
+	return rocket(bot, ent, cmd, now) || gun(bot, ent, cmd, now) || tube(bot, ent, cmd, now) ? qtrue : qfalse;
+}

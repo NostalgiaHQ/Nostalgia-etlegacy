@@ -1,0 +1,466 @@
+/*
+ * Nostalgia: bots for ET: Legacy
+ * Copyright (C) 2026 Tautvydas Derzinskas
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation, version 3. It comes with NO WARRANTY; see COPYING.txt.
+ */
+/**
+ * @file team.c
+ * @brief A mind for each side: what its main effort is, who joins it and who holds, when they go in together, and which
+ * way they try. It knows what any player can see on the map, not where the enemy is. Each bot still decides for itself what
+ * is near it.
+ */
+#include "bots.h"
+
+#define EVERY      400     // ms
+#define FRESH      7000    // looks at the way to an aim again after this long
+#define ATTACKERS  0.65f   // of a side that has something main to do
+#define NEAR_AIM   1500.f  // here they gather
+#define TOO_NEAR   650.f   // and no nearer than this
+#define PATIENT    8000    // ms at most for those who are behind
+#define ASSAULT    35000   // an attack that has not worked by then has failed
+#define TIRED      3       // failures before the side tries another way
+#define AVOIDED    60000   // ms
+#define STICKS     60000   // ms for which only something far better changes its mind
+
+typedef struct
+{
+	doing_t kind;            // DO_NOTHING when there is nothing main to do
+	int ent;
+	int since, gatherSince, goSince, emptySince;
+	qboolean going;
+	int failures;
+	unsigned way;            // which way they try: any number
+	int avoid, avoidUntil;   // an aim to leave alone for a while
+} mind_t;
+
+static mind_t minds[2];
+static int    nextTime, nextAim;
+static vmCvar_t botsLead; // 0 for tests: each for itself, as before there was a mind
+
+static mind_t *mindOf(team_t team)
+{
+	return &minds[team == TEAM_ALLIES ? 1 : 0];
+}
+
+static team_t otherTeam(team_t team)
+{
+	return team == TEAM_AXIS ? TEAM_ALLIES : TEAM_AXIS;
+}
+
+void Team_Reset(void)
+{
+	Com_Memset(minds, 0, sizeof(minds));
+	minds[0].way = rand();
+	minds[1].way = rand();
+	nextTime     = nextAim = 0;
+	trap_Cvar_Register(&botsLead, "bots_lead", "1", 0);
+}
+
+/// One of the places where a side starts now.
+qboolean Team_Start(team_t team, vec3_t out)
+{
+	const char *name = team == TEAM_AXIS ? "team_CTF_redspawn" : "team_CTF_bluespawn";
+	int        i, count = 0;
+
+	for (i = MAX_CLIENTS; i < level.num_entities; i++)
+	{
+		const gentity_t *ent = &g_entities[i];
+
+		if (ent->inuse && ent->classname && (ent->spawnflags & 2) && !Q_stricmp(ent->classname, name) && rand() % ++count == 0)
+		{
+			VectorCopy(ent->s.origin, out);
+		}
+	}
+	return count > 0 ? qtrue : qfalse;
+}
+
+int Team_Wave(team_t team)
+{
+	const int every = MAX(1000, team == TEAM_AXIS ? g_redlimbotime.integer : g_bluelimbotime.integer);
+	const int since = ((team == TEAM_AXIS ? level.dwRedReinfOffset : level.dwBlueReinfOffset) + level.timeCurrent - level.startTime) % every;
+
+	return every - since;
+}
+
+/// How far an aim is for each side, and from where each comes to it: the last bend of the way before it.
+static void lookAtWays(objective_t *aim, int now)
+{
+	static navCorner_t way[256];
+	const qboolean     first = aim->wayTime ? qfalse : qtrue;
+	int                side;
+
+	aim->wayTime = now;
+	for (side = 0; side < 2; side++)
+	{
+		const team_t      team = side ? TEAM_ALLIES : TEAM_AXIS;
+		const navWalker_t who  = { NAV_WALK | NAV_CROUCH | NAV_DOOR | NAV_SWIM | NAV_LINK | (team == TEAM_AXIS ? NAV_AXIS : NAV_ALLIES), 0, 0 };
+		vec3_t            start, feet;
+		float             length = 0, left = 480;
+		int               i, whole = 0, count;
+
+		// Not every place to start from has a way: only after a few looks without one there is none.
+		if (!first && ++aim->lost[side] > 3)
+		{
+			aim->away[side] = -1;
+		}
+		if (first)
+		{
+			aim->away[side] = -1;
+		}
+		if (!aim->spotCount || !Team_Start(team, start))
+		{
+			continue;
+		}
+		start[2] -= FEET;
+		if (!Nav_Place(botNav, start, 60, feet))
+		{
+			continue;
+		}
+		count = Nav_Path(botNav, feet, aim->spots[0], &who, way, ARRAY_LEN(way), &whole, &length);
+		if (!count || !whole)
+		{
+			continue;
+		}
+		aim->away[side] = length;
+		aim->lost[side] = 0;
+		VectorCopy(way[0].at, aim->from[side]);
+		for (i = count - 1; i > 0; i--)
+		{
+			const float part = Distance(way[i].at, way[i - 1].at);
+
+			if (part >= left)
+			{
+				vec3_t back;
+
+				VectorSubtract(way[i - 1].at, way[i].at, back);
+				VectorMA(way[i].at, left / part, back, aim->from[side]);
+				break;
+			}
+			left -= part;
+		}
+	}
+}
+
+const objective_t *Team_Main(team_t team)
+{
+	const mind_t *mind = mindOf(team);
+	int          i;
+
+	for (i = 0; i < aimCount && mind->kind; i++)
+	{
+		if (aims[i].ent == mind->ent && aims[i].kind == mind->kind && aims[i].team == team)
+		{
+			return &aims[i];
+		}
+	}
+	return NULL;
+}
+
+static void chooseMain(team_t team, int now)
+{
+	mind_t            *mind = mindOf(team);
+	const int         side  = team == TEAM_ALLIES ? 1 : 0;
+	const objective_t *best = NULL;
+	float             most  = 30; // a machine gun nest is nobody's main effort
+	int               i;
+
+	for (i = 0; i < aimCount; i++)
+	{
+		const objective_t *aim = &aims[i];
+		float             value = aim->value;
+
+		if (aim->team != team || !aim->spotCount || aim->away[side] < 0 || aim->kind == DO_DEFUSE || aim->kind == DO_BRING || aim->kind == DO_RETURN)
+		{
+			continue;
+		}
+		if (aim->kind == DO_RIDE)
+		{
+			value *= 1.35f; // this is how such a map is won
+		}
+		value *= Aims_OnTheMove(aim) ? 1.6f : 1;
+		value /= 1 + aim->away[side] / 12000;
+		if (aim->ent == mind->avoid && now < mind->avoidUntil)
+		{
+			value *= 0.5f;
+		}
+		if (aim->ent == mind->ent && aim->kind == mind->kind)
+		{
+			value *= now - mind->since < STICKS ? 1.8f : 1.3f;
+		}
+		if (value > most)
+		{
+			most = value;
+			best = aim;
+		}
+	}
+	if (best ? best->ent == mind->ent && best->kind == mind->kind : !mind->kind)
+	{
+		return;
+	}
+	mind->kind        = best ? best->kind : DO_NOTHING;
+	mind->ent         = best ? best->ent : 0;
+	mind->since       = now;
+	mind->going       = qfalse;
+	mind->gatherSince = mind->emptySince = 0;
+	mind->failures    = 0;
+	if (best && trap_Cvar_VariableIntegerValue("bots_report"))
+	{
+		G_Printf("bots: the %s want to %s %s\n", team == TEAM_AXIS ? "Axis" : "Allies", Task_Name(best->kind), g_entities[best->ent].track ? g_entities[best->ent].track : "it");
+	}
+}
+
+/// Who goes for the main effort, and who holds. Engineers and medics go first; nobody changes without need.
+static void handOutParts(team_t team)
+{
+	static const int order[] = { PC_ENGINEER, PC_MEDIC, PC_SOLDIER, PC_FIELDOPS, PC_COVERTOPS };
+	const mind_t     *mind   = mindOf(team);
+	int              i, k, all = 0, attack = 0, wanted;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (bots[i].ours && g_entities[i].client && g_entities[i].client->sess.sessionTeam == team)
+		{
+			all++;
+			attack += bots[i].attacks ? 1 : 0;
+		}
+	}
+	wanted = mind->kind ? (int)(all * ATTACKERS + 0.5f) : 0;
+	for (k = 0; k < ARRAY_LEN(order) && attack != wanted; k++)
+	{
+		const int class = order[attack < wanted ? k : ARRAY_LEN(order) - 1 - k];
+
+		for (i = 0; i < level.maxclients && attack != wanted; i++)
+		{
+			if (bots[i].ours && g_entities[i].client && g_entities[i].client->sess.sessionTeam == team && g_entities[i].client->sess.playerType == class && bots[i].attacks == (attack > wanted ? qtrue : qfalse))
+			{
+				bots[i].attacks = attack < wanted ? qtrue : qfalse;
+				attack         += attack < wanted ? 1 : -1;
+			}
+		}
+	}
+}
+
+/// Gathers them out of reach of the aim, sends them in together, and draws a lesson when it did not work.
+static void leadAttack(team_t team, int now)
+{
+	mind_t            *mind = mindOf(team);
+	const objective_t *aim  = Team_Main(team);
+	vec3_t            middle;
+	int               i, members = 0, near = 0;
+
+	if (!aim)
+	{
+		return;
+	}
+	VectorAdd(aim->mins, aim->maxs, middle);
+	VectorScale(middle, 0.5f, middle);
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const int       num  = level.sortedClients[i];
+		const gentity_t *ent = &g_entities[num];
+		const qboolean  here = ent->health > 0 && Distance(ent->client->ps.origin, middle) < NEAR_AIM ? qtrue : qfalse;
+
+		if (ent->client->sess.sessionTeam != team || (ent->client->ps.pm_flags & PMF_LIMBO))
+		{
+			continue;
+		}
+		if (bots[num].ours ? bots[num].attacks && bots[num].alive && bots[num].task.ent == mind->ent : here)
+		{
+			members++; // people count as soon as they are there
+			near += here ? 1 : 0;
+		}
+	}
+	if (!mind->going)
+	{
+		if (near && !mind->gatherSince)
+		{
+			mind->gatherSince = now;
+		}
+		if (near && (near >= MAX(2, (int)(members * 0.6f + 0.5f)) || now - mind->gatherSince > PATIENT))
+		{
+			mind->going      = qtrue;
+			mind->goSince    = now;
+			mind->emptySince = 0;
+		}
+		else if (!near)
+		{
+			mind->gatherSince = 0;
+		}
+		return;
+	}
+	if (near)
+	{
+		mind->emptySince = 0;
+	}
+	else if (!mind->emptySince)
+	{
+		mind->emptySince = now;
+	}
+	if (Act_Dynamite(aim->mins, aim->maxs, team, qtrue))
+	{
+		mind->goSince = now; // it ticks: now it only has to be held
+		return;
+	}
+	if ((mind->emptySince && now - mind->emptySince > 2500) || now - mind->goSince > ASSAULT)
+	{
+		mind->going       = qfalse;
+		mind->gatherSince = mind->emptySince = 0;
+		mind->failures++;
+		if (mind->failures % TIRED == 0)
+		{
+			mind->way        = rand(); // the ways seem as long as the others' taste says: another one looks the best now
+			mind->avoid      = mind->ent;
+			mind->avoidUntil = now + AVOIDED;
+			if (trap_Cvar_VariableIntegerValue("bots_report"))
+			{
+				G_Printf("bots: the %s try another way\n", team == TEAM_AXIS ? "Axis" : "Allies");
+			}
+		}
+	}
+}
+
+/// The others start as near to it as this side does, or nearer.
+static qboolean contested(const objective_t *aim, team_t team)
+{
+	const int side = team == TEAM_ALLIES ? 1 : 0;
+
+	return aim->away[1 - side] >= 0 && aim->away[1 - side] < aim->away[side] * 1.1f ? qtrue : qfalse;
+}
+
+qboolean Team_Waits(const bot_t *bot, const gentity_t *ent)
+{
+	const mind_t      *mind = mindOf(ent->client->sess.sessionTeam);
+	const objective_t *aim  = Team_Main(ent->client->sess.sessionTeam);
+	vec3_t            middle, eyes;
+	float             away;
+	trace_t           tr;
+
+	if (!aim || mind->going || !bot->attacks || bot->task.ent != mind->ent || mind->kind == DO_RIDE || bot->enemy >= 0 || ent->waterlevel > 1
+	    || (bot->task.kind == DO_BUILD && !contested(aim, ent->client->sess.sessionTeam))
+	    || (bot->task.kind != DO_BUILD && bot->task.kind != DO_BLOW && bot->task.kind != DO_COVER && bot->task.kind != DO_TAKE && bot->task.kind != DO_FLAG))
+	{
+		return qfalse;
+	}
+	VectorAdd(aim->mins, aim->maxs, middle);
+	VectorScale(middle, 0.5f, middle);
+	away = Distance(ent->client->ps.origin, middle);
+	if (away > NEAR_AIM - 150 || away < TOO_NEAR)
+	{
+		return qfalse;
+	}
+	See_Eyes(ent, eyes);
+	trap_Trace(&tr, eyes, NULL, NULL, middle, ent->s.number, CONTENTS_SOLID);
+	return tr.fraction < 0.9f || away < TOO_NEAR + 200 ? qtrue : qfalse; // not where they are seen from there
+}
+
+float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim, doing_t kind)
+{
+	const team_t      team   = ent->client->sess.sessionTeam;
+	const objective_t *ours  = Team_Main(team), *theirs = Team_Main(otherTeam(team));
+
+	if (aim->team == team && ours && aim->kind != DO_DEFUSE && aim->kind != DO_BRING && aim->kind != DO_RETURN)
+	{
+		const qboolean hands = ent->client->sess.playerType == PC_ENGINEER && (ours->kind == DO_BUILD || ours->kind == DO_BLOW) ? qtrue : qfalse;
+
+		return aim == ours ? (bot->attacks ? (hands ? 2.6f : 1.8f) : 0.6f) : bot->attacks ? (hands ? 0.5f : 0.75f) : 1;
+	}
+	if (kind == DO_GUARD)
+	{
+		return (aim == theirs ? 1.5f : 0.7f) * (bot->attacks ? 0.5f : 1.2f);
+	}
+	return 1;
+}
+
+qboolean Team_IsMain(team_t team, const objective_t *aim)
+{
+	return aim && (aim == Team_Main(team) || aim == Team_Main(otherTeam(team))) ? qtrue : qfalse;
+}
+
+qboolean Team_IsMainPlace(const vec3_t at, float radius)
+{
+	int side;
+
+	for (side = 0; side < 2; side++)
+	{
+		const objective_t *aim = Team_Main(side ? TEAM_ALLIES : TEAM_AXIS);
+
+		if (aim && Distance(aim->mins, at) < radius)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+unsigned Team_Way(const bot_t *bot, const gentity_t *ent)
+{
+	// Two groups, each by a way of its own.
+	return mindOf(ent->client->sess.sessionTeam)->way + (unsigned)(ent - g_entities) % 2;
+}
+
+int Team_NeededClass(const gentity_t *ent, team_t team)
+{
+	const objective_t *aim = Team_Main(team);
+	int               i, engineers = 0, medics = 0, all = 0;
+
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const gclient_t *client = &level.clients[level.sortedClients[i]];
+
+		if (client->sess.sessionTeam == team)
+		{
+			all++;
+			if (client != ent->client)
+			{
+				engineers += client->sess.latchPlayerType == PC_ENGINEER ? 1 : 0;
+				medics    += client->sess.latchPlayerType == PC_MEDIC ? 1 : 0;
+			}
+		}
+	}
+	if (aim && (aim->kind == DO_BLOW || aim->kind == DO_BUILD || aim->kind == DO_RIDE) && engineers < (all > 4 ? 2 : 1))
+	{
+		return PC_ENGINEER;
+	}
+	return all > 3 && !medics ? PC_MEDIC : -1;
+}
+
+void Team_Update(int now)
+{
+	int side;
+
+	if (!botNav || now < nextTime)
+	{
+		return;
+	}
+	nextTime = now + EVERY;
+	if (aimCount)
+	{
+		int i;
+
+		// The ways cost some time: one aim each turn, a new one first.
+		for (i = 0; i < aimCount && aims[i].wayTime; i++)
+		{
+		}
+		if (i == aimCount)
+		{
+			i = nextAim++ % aimCount;
+		}
+		if (!aims[i].wayTime || now - aims[i].wayTime > FRESH)
+		{
+			lookAtWays(&aims[i], now);
+		}
+	}
+	for (side = 0; side < 2; side++)
+	{
+		const team_t team = side ? TEAM_ALLIES : TEAM_AXIS;
+
+		if (botsLead.integer)
+		{
+			chooseMain(team, now);
+			handOutParts(team);
+			leadAttack(team, now);
+		}
+	}
+}

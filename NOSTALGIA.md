@@ -68,7 +68,7 @@ The fixes we took, all from after v2.86.2:
 `admins/relay.c`, built into the game's library with the bots. A program beside the server decides who may do what; the
 game only passes things on. With the variable `nostalgia_relay` set to a secret, it prints who joins, leaves and begins, and
 what a player sends with `/admin <code>` in the chat or as `admin` and `oa_...`, each line after the secret. The program
-answers on the server's console: `oa_send`, `oa_tell`, `oa_drop`, `oa_team`, `oa_slay` and `oa_vote`. The lines are at the top
+answers on the server's console: `oa_send`, `oa_tell`, `oa_news`, `oa_drop`, `oa_team`, `oa_slay` and `oa_vote`. The lines are at the top
 of the file. Without the variable none of this is there.
 
 ## The bots
@@ -84,7 +84,12 @@ waypoint file. Build with `-DFEATURE_OMNIBOT=OFF`, so that its interface in `ven
 | `bots/game/roster.c` | How many bots, on which side, how skilled, and which class the side lacks most. |
 | `bots/game/skill.c` | The five levels of skill, from Recruit to Veteran, in one table. |
 | `bots/game/see.c`, `look.c`, `fight.c` | What a bot sees, hears and calls out; how fast it turns; whom it shoots at, how steadily, with what. |
-| `bots/game/throw.c` | Works out the arc of a hand grenade and throws it; runs from what is about to go off. |
+| `bots/game/throw.c` | Works out the arc of what is thrown: hand grenades, the rifle's grenade, the marker for an air strike and the covert's smoke; runs from what is about to go off. |
+| `bots/game/heavy.c` | The soldier's rocket, and the machine gun that is set up lying down. |
+| `bots/game/team.c` | A mind for each side: its main effort, who goes for it and who holds, when they gather and set off together, another way after three failures, and the class it lacks. |
+| `bots/game/call.c` | The voice menu: who comes when someone calls for a medic, ammunition, an engineer or company, and the bots' own calls. |
+| `bots/game/shun.c` | Places to walk round: mines a side knows of, and where a bot got stuck. |
+| `bots/game/tally.c` | Counts how a match went, for tests: `bots_tally 1`. Counts anyone, not only our bots. |
 | `bots/game/mine.c` | Picks places for mines on the enemy's way. |
 | `bots/game/aims.c`, `task.c`, `act.c` | What the map asks of each side, read from the map's own triggers; what each bot does about it; how it builds, blows up, defuses, revives and supplies. |
 | `bots/game/walk.c`, `leap.c` | Walks along a way: corners, doors, water, other players, getting free. Drops, jumps and ladders. |

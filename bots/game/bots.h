@@ -55,6 +55,9 @@ typedef struct
 	int doorTime;                      ///< when it last tried a door
 	navWalker_t who;                   ///< what it may use, and how much it strays from the shortest way
 	leap_t leap;                       ///< the drop, jump or ladder it is on
+	navShun_t shun;                    ///< where it hung just now
+	int shunUntil;
+	int backUntil;                     ///< makes room for someone who comes the other way
 } walk_t;
 
 /// How good a bot is. bots/game/skill.c has the levels.
@@ -98,6 +101,9 @@ typedef struct
 	float yaw, pitch;
 	float wantYaw, wantPitch;
 	float haste;    ///< 0 to 1: how much of its turning speed it uses
+	float speed[2]; ///< degrees a second it turns now, yaw and pitch
+	int glanceUntil, glanceTime; ///< looks aside until then, and does so again at that time
+	float glance;   ///< in this direction
 	float noise[2]; ///< the hand is never still
 } look_t;
 
@@ -122,6 +128,7 @@ typedef enum
 	DO_MEND,    ///< get health or ammunition for itself
 	DO_HUNT,    ///< go and look where an enemy was last seen or heard
 	DO_MINE,    ///< lay a mine on the enemy's way
+	DO_ESCORT,  ///< stay with someone: he carries the prize, or asked for it
 	DO_KINDS
 } doing_t;
 
@@ -136,6 +143,10 @@ typedef struct
 	vec3_t mins, maxs;   ///< where one has to stand
 	vec3_t spots[4];     ///< places in there
 	int spotCount, spotTime;
+	float away[2];       ///< how far it is for the Axis and for the Allies from where they start, below 0 when they can't get there
+	vec3_t from[2];      ///< the last bend each side comes round on its way there
+	int wayTime;
+	int lost[2];         ///< how often in a row no way was found, for either side
 } objective_t;
 
 typedef struct
@@ -161,11 +172,25 @@ typedef struct
 	int nextTime;
 } toss_t;
 
+/// The rocket it is about to fire, and the machine gun it set up.
+typedef struct
+{
+	weapon_t rocket; ///< WP_NONE for none
+	int mark;        ///< at this player
+	int since, fired, nextTime;
+	float off[2];    ///< how far off it aims, in degrees
+	int gunTime;     ///< it does not set the gun up before
+	float gunYaw;    ///< the way it points
+	qboolean cools;
+	int tubeTime, tubeNext; ///< when the mortar last had something to fire at; when it guesses anew how far off to aim
+} heavy_t;
+
 typedef struct
 {
 	qboolean ours;
 	qboolean alive;
 	int level;                         ///< of skill
+	qboolean attacks;                  ///< goes for the side's main effort; the others hold
 	walk_t walk;
 	look_t look;
 	sight_t sight[MAX_CLIENTS];
@@ -181,12 +206,19 @@ typedef struct
 	int lastHealth;
 	int hurtTime;
 	vec3_t hurtFrom;
+	int coverUntil, coverTime;         ///< out of the enemy's sight until then; when it next looks for such a place
+	vec3_t cover;                      ///< (feet)
 
 	toss_t toss;
+	heavy_t heavy;
 	task_t task;
 	int thinkTime;                     ///< when it next asks itself what to do
 	int goalSerial;                    ///< the goal it knows; it gets a new one when the setting changes
 	int retryTime;
+	int mendTime;                      ///< before that it does not go for health or ammunition again: the last place gave none
+	int mendSince, mendSeen, mendHas;  ///< at a cabinet: since when it gave nothing, when it was last at it, and what it had by then
+	int pressSince, restUntil;         ///< pushes on at the end of its way without moving; lets go until then
+	int sayTime;                       ///< when it next asks itself whether to call for something
 	int deadTime, giveUpTime;          ///< when it died, and how long it waits for a medic
 	qboolean arrived;
 } bot_t;
@@ -213,6 +245,14 @@ void Walk_To(walk_t *w, gentity_t *ent, const vec3_t goal, int now);
 /// Fills in the command for this moment. Returns qtrue on arrival.
 qboolean Walk_Think(bot_t *bot, gentity_t *ent, qboolean fighting, usercmd_t *cmd, int now);
 
+/// Finds the mines each side knows of. Once for all bots; it does little most of the time.
+void Shun_Update(int now);
+/// The places this one keeps away from. The list is good until the next call.
+const navShun_t *Shun_List(const gentity_t *ent, const walk_t *w, int now, int *count);
+
+/// Turns a step that would lead onto a known mine.
+void Shun_Guard(const gentity_t *ent, const walk_t *w, float yaw, usercmd_t *cmd);
+
 /// The eyes of a player.
 void See_Eyes(const gentity_t *ent, vec3_t out);
 /// Takes note of who shoots and who runs. Once for all bots, each frame.
@@ -234,9 +274,17 @@ weapon_t Fight_Weapon(const gentity_t *ent, float distance);
 /// Rounds in the weapon, and rounds left for it.
 int Fight_Clip(const gentity_t *ent, weapon_t weapon);
 int Fight_Ammo(const gentity_t *ent, weapon_t weapon);
+/// Both together. The game keeps what has no clip among the rounds.
+int Fight_Held(const gentity_t *ent, weapon_t weapon);
 
 /// Throws a grenade when one is of use. Returns qtrue while it has one in hand; nothing else fits in between.
 qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
+/// The soldier's rocket and machine gun. Returns qtrue while it is busy with one and must not walk.
+qboolean Heavy_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
+/// Nothing but sky above: bombs and shells reach it.
+qboolean Throw_OpenAbove(const vec3_t at);
+/// Tells how many came to be thrown, and why not the others.
+void Throw_Report(void);
 /// Runs from what is about to go off nearby. Returns qtrue while it does.
 qboolean Throw_Flee(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
 
@@ -251,10 +299,16 @@ gentity_t *Mine_ToArm(const bot_t *bot, const gentity_t *ent);
 
 /// Works out what the map asks for. Once for all bots, each frame; it does little most of the time.
 void Aims_Update(int now);
+/// It is about a vehicle that has come some way already.
+qboolean Aims_OnTheMove(const objective_t *aim);
+/// Another match.
+void Aims_Reset(void);
 extern objective_t aims[];
 extern int aimCount;
 /// Picks what to do next. Returns qfalse when there is nothing.
 qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now);
+/// What a bot is at, for the report.
+const char *Task_Name(doing_t kind);
 /// Still worth doing.
 qboolean Task_Holds(const bot_t *bot, const gentity_t *ent);
 /// A medic is on the way to this one.
@@ -270,18 +324,62 @@ gentity_t *Act_Dynamite(const vec3_t mins, const vec3_t maxs, team_t team, qbool
 /// The special charge of its class is ready for this weapon.
 qboolean Act_Charged(const gentity_t *ent, weapon_t weapon);
 
+/// The mind of each side: see team.c. Team_Update once for all bots, each frame.
+void Team_Reset(void);
+void Team_Update(int now);
+/// Where a side starts now, one of the places.
+qboolean Team_Start(team_t team, vec3_t out);
+/// ms until the next of its fallen come back.
+int Team_Wave(team_t team);
+/// Its main effort. NULL for none.
+const objective_t *Team_Main(team_t team);
+/// The main effort of either side.
+qboolean Team_IsMain(team_t team, const objective_t *aim);
+/// The main effort of either side is this near.
+qboolean Team_IsMainPlace(const vec3_t at, float radius);
+/// How much more, or less, an aim matters to this one than to others.
+float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim, doing_t kind);
+/// It should wait here for the others.
+qboolean Team_Waits(const bot_t *bot, const gentity_t *ent);
+/// The taste its group has in ways.
+unsigned Team_Way(const bot_t *bot, const gentity_t *ent);
+/// A class the side can't do without and lacks, or -1.
+int Team_NeededClass(const gentity_t *ent, team_t team);
+
+/// What someone asked for with the voice menu. See call.c.
+typedef enum { CALL_NONE, CALL_MEDIC, CALL_AMMO, CALL_ENGINEER, CALL_FOLLOW } call_t;
+void Call_Reset(void);
+void Call_Update(int now);
+/// Someone said this. Returns qfalse for a line the bots can do nothing about.
+qboolean Call_Heard(gentity_t *ent, const char *id, int now);
+call_t Call_Of(int num, int now);
+/// This bot is the one that should come.
+qboolean Call_IsHelper(int num, int bot, int now);
+/// Says a line to its side, unless one was said a moment ago.
+qboolean Call_Out(gentity_t *ent, const char *id, int now);
+
 void Roster_Init(void);
 void Roster_Update(void);
 int Roster_Wanted(void);
+/// The level a bot was given when it joined. It lasts: on each new map and restart the server connects its bots again.
+int Roster_Level(int clientNum);
 /// Adds or removes one bot, when there are not as many as asked for.
 void Roster_Keep(void);
 int Roster_LackingClass(gentity_t *ent, team_t team);
+/// Comes back as another class when its side can't do without one.
+void Roster_Rethink(gentity_t *ent);
 weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team);
+
+/// Counts, for tests, how players spend their time. See tally.c.
+void Tally_Init(void);
+void Tally_Frame(int now);
 
 void Bots_Init(void);
 void Bots_Shutdown(void);
 void Bots_Frame(int now);
 void Bots_ClientConnected(int clientNum, qboolean isBot);
 void Bots_ClientGone(int clientNum);
+/// A player sent a command: listens for the voice menu.
+void Bots_Command(int clientNum);
 
 #endif

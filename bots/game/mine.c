@@ -15,6 +15,7 @@
 #define TO_AIM     800.f
 #define APART      170.f // from the next mine
 #define STARTS     64
+#define OWN_WAY    150.f // no mine nearer than this to where its own side walks
 
 /// A mine of this side near a place. @p armed -1 for either.
 static gentity_t *mineNear(const vec3_t at, float radius, team_t team, int armed)
@@ -48,39 +49,45 @@ static qboolean soft(const vec3_t feet)
 	return tr.fraction < 1 && tr.entityNum == ENTITYNUM_WORLD && (tr.surfaceFlags & SURF_LANDMINE) ? qtrue : qfalse;
 }
 
-/// One of the places where a side starts now.
-static qboolean startOf(team_t team, vec3_t out)
-{
-	const char *name = team == TEAM_AXIS ? "team_CTF_redspawn" : "team_CTF_bluespawn";
-	int        i, count = 0;
-
-	for (i = MAX_CLIENTS; i < level.num_entities; i++)
-	{
-		const gentity_t *ent = &g_entities[i];
-
-		if (ent->inuse && ent->classname && (ent->spawnflags & 2) && !Q_stricmp(ent->classname, name) && rand() % ++count == 0)
-		{
-			VectorCopy(ent->s.origin, out);
-		}
-	}
-	return count > 0 ? qtrue : qfalse;
-}
-
 qboolean Mine_Wanted(const bot_t *bot, const gentity_t *ent)
 {
 	return ent->client->sess.playerType == PC_ENGINEER && Skill_Get(bot->level)->care > 0.3f && Act_Charged(ent, WP_LANDMINE)
 	       && G_CountTeamLandmines(ent->client->sess.sessionTeam) < team_maxLandmines.integer - 1 ? qtrue : qfalse;
 }
 
+/// Its own side walks here: the way from where it starts to the same aim.
+static qboolean onOwnWay(const navCorner_t *own, int count, const vec3_t at)
+{
+	int i;
+
+	for (i = 1; i < count; i++)
+	{
+		vec3_t way, to, near;
+		float  length, along;
+
+		VectorSubtract(own[i].at, own[i - 1].at, way);
+		VectorSubtract(at, own[i - 1].at, to);
+		length = VectorNormalize(way);
+		along  = Com_Clamp(0, length, DotProduct(to, way));
+		VectorMA(own[i - 1].at, along, way, near);
+		if (Distance(near, at) < OWN_WAY)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 qboolean Mine_Choose(const gentity_t *ent, vec3_t out)
 {
-	static navCorner_t way[256];
+	static navCorner_t way[256], own[256];
+	const navWalker_t  us    = { Walk_Allowed(ent), 0, 0 };
 	const team_t       team  = ent->client->sess.sessionTeam;
 	const navWalker_t  enemy = { NAV_WALK | NAV_CROUCH | (team == TEAM_AXIS ? NAV_ALLIES : NAV_AXIS), rand(), 0.5f };
 	const objective_t  *aim  = NULL;
 	vec3_t             start, feet;
 	float              length, left = 0, wanted;
-	int                i, whole, count = 0;
+	int                i, whole, count = 0, ownCount = 0;
 
 	for (i = 0; i < aimCount; i++)
 	{
@@ -89,7 +96,7 @@ qboolean Mine_Choose(const gentity_t *ent, vec3_t out)
 			aim = &aims[i];
 		}
 	}
-	if (!aim || !startOf(team == TEAM_AXIS ? TEAM_ALLIES : TEAM_AXIS, start))
+	if (!aim || !Team_Start(team == TEAM_AXIS ? TEAM_ALLIES : TEAM_AXIS, start))
 	{
 		return qfalse;
 	}
@@ -102,6 +109,14 @@ qboolean Mine_Choose(const gentity_t *ent, vec3_t out)
 	if (!whole)
 	{
 		return qfalse;
+	}
+	if (Team_Start(team, start))
+	{
+		start[2] -= FEET;
+		if (Nav_Place(botNav, start, 60, feet))
+		{
+			ownCount = Nav_Path(botNav, feet, aim->spots[0], &us, own, ARRAY_LEN(own), &whole, NULL);
+		}
 	}
 	// Back from the end of their way.
 	wanted = FROM_AIM + (MIN(TO_AIM, length * 0.5f) - FROM_AIM) * random();
@@ -116,7 +131,7 @@ qboolean Mine_Choose(const gentity_t *ent, vec3_t out)
 
 			VectorSubtract(way[i - 1].at, way[i].at, at);
 			VectorMA(way[i].at, along / part, at, at);
-			if (Nav_Place(botNav, at, 40, out) && soft(out) && !mineNear(out, APART, team, -1))
+			if (Nav_Place(botNav, at, 40, out) && soft(out) && !mineNear(out, APART, team, -1) && !onOwnWay(own, ownCount, out))
 			{
 				return qtrue;
 			}

@@ -94,6 +94,9 @@ void Bots_Init(void)
 {
 	Com_Memset(bots, 0, sizeof(bots));
 	Leap_Reset();
+	Team_Reset();
+	Aims_Reset();
+	Call_Reset();
 	nextCount = level.time + 1000; // the map opens its starting places in its first moments
 	nextParts = 0;
 	Roster_Init();
@@ -118,7 +121,7 @@ void Bots_ClientConnected(int clientNum, qboolean isBot)
 {
 	Com_Memset(&bots[clientNum], 0, sizeof(bots[clientNum]));
 	bots[clientNum].ours  = isBot;
-	bots[clientNum].level = 3;
+	bots[clientNum].level = isBot ? Roster_Level(clientNum) : 3;
 	bots[clientNum].enemy = -1;
 }
 
@@ -131,10 +134,16 @@ void Bots_ClientGone(int clientNum)
 static void watchParts(void)
 {
 	static qboolean solid[MAX_MODELS];
-	static vec3_t   origin[MAX_MODELS];
+	static vec3_t   origin[MAX_MODELS], angles[MAX_MODELS];
+	static int      anglesOf;
 	int             i, models = 0;
 
 	Com_Memset(solid, 0, sizeof(solid));
+	if (anglesOf != level.startTime)
+	{
+		anglesOf = level.startTime; // another match
+		Com_Memset(angles, 0, sizeof(angles));
+	}
 	for (i = MAX_CLIENTS; i < level.num_entities; i++)
 	{
 		const gentity_t *ent = &g_entities[i];
@@ -154,10 +163,35 @@ static void watchParts(void)
 		solid[model] = ent->r.linked && (ent->r.contents & (CONTENTS_SOLID | CONTENTS_PLAYERCLIP | CONTENTS_WATER)) && ent->s.pos.trType == TR_STATIONARY
 		               && Q_stricmpn(ent->classname, "func_door", 9) ? qtrue : qfalse;
 		VectorCopy(ent->r.currentOrigin, origin[model]);
+		if (ent->s.apos.trType == TR_STATIONARY)
+		{
+			VectorCopy(ent->r.currentAngles, angles[model]); // a fan that never stops counts as it stood before
+		}
 	}
 	for (i = 1; i <= MAX(models, 255) && i < MAX_MODELS; i++)
 	{
-		Nav_SetModel(botNav, i, solid[i], origin[i]);
+		Nav_SetModel(botNav, i, solid[i], origin[i], angles[i]);
+	}
+}
+
+void Bots_Command(int clientNum)
+{
+	char word[MAX_TOKEN_CHARS];
+	int  i;
+
+	trap_Argv(0, word, sizeof(word));
+	if (Q_stricmp(word, "vsay_team") && Q_stricmp(word, "vsay") && Q_stricmp(word, "vsay_buddy"))
+	{
+		return;
+	}
+	// The line's name comes after a few numbers.
+	for (i = 1; i < trap_Argc() && i < 48; i++)
+	{
+		trap_Argv(i, word, sizeof(word));
+		if (Call_Heard(&g_entities[clientNum], word, level.time))
+		{
+			return;
+		}
 	}
 }
 
@@ -260,14 +294,61 @@ static void followTask(bot_t *bot, gentity_t *ent, int now)
 	{
 		// Each by its own way, unless every second counts.
 		bot->walk.who.spread = bot->task.kind == DO_DEFUSE || bot->task.kind == DO_REVIVE || bot->task.kind == DO_BRING || bot->task.kind == DO_RETURN ? 0 : Skill_Get(bot->level)->roam;
+		if (bot->attacks && Team_Main(ent->client->sess.sessionTeam) && Team_Main(ent->client->sess.sessionTeam)->ent == bot->task.ent && bot->walk.who.spread > 0)
+		{
+			bot->walk.who.taste  = Team_Way(bot, ent);
+			bot->walk.who.spread = 0.7f;
+		}
 		Walk_To(&bot->walk, ent, bot->task.at, now);
 		bot->arrived = qfalse;
 	}
 	if (bot->task.kind != kind && botsReport.integer)
 	{
-		static const char *doing[DO_KINDS] = { "nothing", "build", "blow up", "defuse", "flag", "take", "bring", "return", "ride", "cover", "guard", "revive", "heal", "supply", "mend", "hunt", "mine" };
+		G_Printf("bots: %d did %s, %s\n", (int)(ent - g_entities), Task_Name(bot->task.kind), bot->task.ent >= MAX_CLIENTS && g_entities[bot->task.ent].track ? g_entities[bot->task.ent].track : "");
+	}
+}
 
-		G_Printf("bots: %d did %s, %s\n", (int)(ent - g_entities), doing[bot->task.kind], bot->task.ent >= MAX_CLIENTS && g_entities[bot->task.ent].track ? g_entities[bot->task.ent].track : "");
+/// Calls for what it needs, as people do: not often, and only when somebody could come.
+static void sayNeeds(const bot_t *bot, gentity_t *ent, int now)
+{
+	const skill_t  *skill = Skill_Get(bot->level);
+	const weapon_t weapon = ent->client->ps.weapon;
+
+	if (random() > 0.25f + 0.4f * skill->team)
+	{
+		return;
+	}
+	if (ent->health < ent->client->ps.stats[STAT_MAX_HEALTH] * 0.4f && ent->client->sess.playerType != PC_MEDIC && G_CountTeamMedics(ent->client->sess.sessionTeam, qtrue) > 0)
+	{
+		Call_Out(ent, "Medic", now);
+	}
+	else if (GetWeaponTableData(weapon)->useClip && GetWeaponTableData(weapon)->type & (WEAPON_TYPE_SMG | WEAPON_TYPE_RIFLE) && Fight_Ammo(ent, weapon) < GetWeaponTableData(weapon)->maxClip / 2
+	         && ent->client->sess.playerType != PC_FIELDOPS)
+	{
+		Call_Out(ent, "NeedAmmo", now);
+	}
+}
+
+/// At the end of its way it pushes against something: lets go for a while, and looks for another place.
+static void letGo(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
+{
+	const float *v = ent->client->ps.velocity;
+
+	if (now < bot->restUntil)
+	{
+		cmd->forwardmove = cmd->rightmove = 0;
+		return;
+	}
+	if (bot->walk.going || (!cmd->forwardmove && !cmd->rightmove) || Square(v[0]) + Square(v[1]) > Square(20))
+	{
+		bot->pressSince = now;
+	}
+	else if (now - bot->pressSince > 2500)
+	{
+		bot->restUntil  = now + 2500;
+		bot->pressSince = now;
+		bot->task.kind  = DO_NOTHING;
+		bot->thinkTime  = 0;
 	}
 }
 
@@ -277,7 +358,7 @@ static void think(int num, int now)
 	gentity_t *ent = &g_entities[num];
 	usercmd_t cmd;
 	vec3_t    view;
-	qboolean  fighting = qfalse, early = qfalse, busy = qfalse;
+	qboolean  fighting = qfalse, early = qfalse, busy = qfalse, waits;
 	char      ignored[MAX_STRING_CHARS];
 	int       i;
 
@@ -312,6 +393,7 @@ static void think(int num, int now)
 			Com_Memset(bot->sight, 0, sizeof(bot->sight));
 			Com_Memset(&bot->task, 0, sizeof(bot->task));
 			Com_Memset(&bot->toss, 0, sizeof(bot->toss));
+			Com_Memset(&bot->heavy, 0, sizeof(bot->heavy));
 			bot->walk.going = qfalse;
 			bot->thinkTime  = 0;
 			bot->enemy      = -1;
@@ -321,7 +403,7 @@ static void think(int num, int now)
 			See_Think(bot, ent, now);
 		}
 		fighting = Fight_Think(bot, ent, &cmd, now);
-		busy     = !botsPeace.integer && Throw_Think(bot, ent, &cmd, now) ? qtrue : qfalse;
+		busy     = !botsPeace.integer && (Heavy_Think(bot, ent, &cmd, now) || Throw_Think(bot, ent, &cmd, now)) ? qtrue : qfalse;
 		Look_Turn(&bot->look, skill, (level.time - level.previousTime) / 1000.f);
 		if (bot->goalSerial != goalSerial && botsGoal.string[0] && now >= bot->retryTime)
 		{
@@ -355,7 +437,20 @@ static void think(int num, int now)
 			bot->walk.movedTime = bot->walk.checkTime = now;
 			VectorCopy(ent->client->ps.origin, bot->walk.checkAt);
 		}
-		if (bot->walk.going && !early && !busy && Walk_Think(bot, ent, fighting, &cmd, now))
+		if (now >= bot->sayTime)
+		{
+			bot->sayTime = now + 700 + rand() % 700;
+			sayNeeds(bot, ent, now);
+		}
+		waits = !fighting && !busy && !early && !botsGoal.string[0] && !bot->walk.leap.going && Team_Waits(bot, ent) ? qtrue : qfalse;
+		if (waits)
+		{
+			// Down, and an eye on where it is about to go.
+			cmd.upmove           = -127;
+			bot->walk.movedTime  = bot->walk.checkTime = now;
+			VectorCopy(ent->client->ps.origin, bot->walk.checkAt);
+		}
+		if (bot->walk.going && !early && !busy && !waits && Walk_Think(bot, ent, fighting, &cmd, now))
 		{
 			bot->arrived = qtrue;
 			if (!Q_stricmp(botsGoal.string, "anywhere"))
@@ -377,6 +472,11 @@ static void think(int num, int now)
 		else if (!busy && !fighting && (early || !bot->walk.going) && !botsGoal.string[0])
 		{
 			Act_Think(bot, ent, &cmd, now);
+			letGo(bot, ent, &cmd, now);
+		}
+		if (bot->task.kind != DO_MINE)
+		{
+			Shun_Guard(ent, &bot->walk, bot->look.yaw, &cmd);
 		}
 		VectorSet(view, bot->look.pitch, bot->look.yaw, 0);
 	}
@@ -389,7 +489,8 @@ static void think(int num, int now)
 			if (!bot->deadTime)
 			{
 				bot->deadTime   = now;
-				bot->giveUpTime = 2000 + rand() % 3000;
+				bot->giveUpTime = 600 + rand() % 2200; // before the wave
+				Roster_Rethink(ent);
 				bot->goalSerial = 0; // sets out again after the next start
 				bot->walk.going = qfalse;
 				if (botsReport.integer)
@@ -397,7 +498,7 @@ static void think(int num, int now)
 					G_Printf("bots: %d died at %.0f %.0f %.0f, water %d\n", num, ent->client->ps.origin[0], ent->client->ps.origin[1], ent->client->ps.origin[2] - FEET, ent->waterlevel);
 				}
 			}
-			else if (now - bot->deadTime > bot->giveUpTime && !Task_Awaited(num))
+			else if (now - bot->deadTime > 1500 && Team_Wave(ent->client->sess.sessionTeam) < (Task_Awaited(num) ? 400 : bot->giveUpTime))
 			{
 				cmd.upmove = 127;
 			}
@@ -460,6 +561,9 @@ void Bots_Frame(int now)
 	}
 	See_Listen(now);
 	Aims_Update(now);
+	Shun_Update(now);
+	Call_Update(now);
+	Team_Update(now);
 	for (i = 0; i < level.maxclients; i++)
 	{
 		if (bots[i].ours)

@@ -47,12 +47,22 @@ typedef struct
 	int face;      ///< ladders: the direction to look in to hold on, in degrees
 } navCorner_t;
 
+/// A round place one would rather not walk over: a mine, or a spot where one hung before.
+typedef struct
+{
+	float at[3];
+	float radius;
+	float dear; ///< seems this much further away
+} navShun_t;
+
 /// Who wants to go somewhere.
 typedef struct
 {
 	int allowed;    ///< NAV_ values
 	unsigned taste; ///< any number: with it the same places always seem as far, to another number other ones do
 	float spread;   ///< 0 takes the shortest way; 1 finds some places up to twice as far as they are
+	const navShun_t *shuns; ///< may be NULL
+	int shunCount;
 } navWalker_t;
 
 /// Reads a map file. Returns NULL, with the reason in @p why, when it can't be used.
@@ -67,7 +77,7 @@ void *Nav_Save(nav_t *nav, size_t *size);
 int Nav_Unsaved(const nav_t *nav);
 
 /// Tells whether a moving or changing part of the map ("*1" and up) is in the way now, and where it stands.
-void Nav_SetModel(nav_t *nav, int model, int solid, const float origin[3]);
+void Nav_SetModel(nav_t *nav, int model, int solid, const float origin[3], const float angles[3]);
 /// Starts to work out the map, on threads of its own. Nothing below may be used before Nav_Ready says it is done.
 void Nav_Start(nav_t *nav);
 int Nav_Ready(const nav_t *nav);

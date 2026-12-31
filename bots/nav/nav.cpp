@@ -26,7 +26,8 @@ namespace
 class Filter : public dtQueryFilter
 {
 public:
-	explicit Filter(int allowed, unsigned taste = 0, float spread = 0) : taste(taste), spread(spread)
+	explicit Filter(int allowed, unsigned taste = 0, float spread = 0, const navShun_t *shuns = nullptr, int shunCount = 0)
+		: taste(taste), spread(spread), shuns(shuns), shunCount(shunCount)
 	{
 		setIncludeFlags((unsigned short)(allowed & NAV_ALL));
 		setExcludeFlags(NAV_CLOSED);
@@ -50,12 +51,32 @@ public:
 			const int at[3] = { (int)taste, curTile->header->x, curTile->header->y };
 			cost           *= 1 + spread * (nav::hash(at, sizeof(at)) >> 40) / (float)(1 << 24);
 		}
+		for (int i = 0; i < shunCount; i++)
+		{
+			if (passes(shuns[i], a, b))
+			{
+				cost += shuns[i].dear;
+			}
+		}
 		return cost;
 	}
 
 private:
 	unsigned taste;
 	float spread;
+	const navShun_t *shuns;
+	int shunCount;
+
+	/// Whether a straight piece of a way, in Recast's measure, leads over such a place.
+	static bool passes(const navShun_t &shun, const float *a, const float *b)
+	{
+		float c[3];
+		nav::toRecast(shun.at, c);
+		const float x = b[0] - a[0], y = b[2] - a[2], length = x * x + y * y;
+		const float t = length > 0 ? std::min(1.f, std::max(0.f, ((c[0] - a[0]) * x + (c[2] - a[2]) * y) / length)) : 0;
+		const float u = a[0] + x * t - c[0], v = a[2] + y * t - c[2];
+		return u * u + v * v < shun.radius * shun.radius && std::fabs(a[1] + (b[1] - a[1]) * t - c[1]) < 72;
+	}
 };
 
 const float AROUND[3] = { 40, 72, 40 };
@@ -118,9 +139,9 @@ int Nav_Unsaved(const nav_t *nav)
 	return nav->store.changed;
 }
 
-void Nav_SetModel(nav_t *nav, int model, int solid, const float origin[3])
+void Nav_SetModel(nav_t *nav, int model, int solid, const float origin[3], const float angles[3])
 {
-	nav->change(model, solid != 0, nav::Vec{ origin[0], origin[1], origin[2] });
+	nav->change(model, solid != 0, nav::Vec{ origin[0], origin[1], origin[2] }, nav::Vec{ angles[0], angles[1], angles[2] });
 }
 
 void Nav_Start(nav_t *nav)
@@ -197,7 +218,7 @@ int Nav_Path(const nav_t *nav, const float from[3], const float to[3], const nav
 	static dtPolyRef polys[LONGEST];
 	float a[3], b[3], p[3];
 	int count = 0;
-	const Filter filter(who->allowed, who->taste, who->spread);
+	const Filter filter(who->allowed, who->taste, who->spread, who->shuns, who->shuns ? who->shunCount : 0);
 	const dtPolyRef start = under(nav, from, filter, a);
 	dtPolyRef end         = 0;
 	*whole                = 0;

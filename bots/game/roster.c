@@ -15,6 +15,8 @@
 // In the game's g_cmds.c, without a header.
 qboolean G_IsClassFull(gentity_t *ent, int playerType, team_t team);
 
+#define LEVEL_KEY "bots_level" // in a bot's userinfo, which outlives the map
+
 static vmCvar_t botsCount, botsTeam, botsSkill, botsClass;
 
 static const char *names[] =
@@ -58,6 +60,14 @@ static int pickLevel(void)
 	return low + rand() % (high - low + 1);
 }
 
+int Roster_Level(int clientNum)
+{
+	char      userinfo[MAX_INFO_STRING];
+	const int kept = (trap_GetUserinfo(clientNum, userinfo, sizeof(userinfo)), Q_atoi(Info_ValueForKey(userinfo, LEVEL_KEY)));
+
+	return kept >= 1 && kept <= SKILLS ? kept : pickLevel();
+}
+
 int Roster_LackingClass(gentity_t *ent, team_t team)
 {
 	int   counts[NUM_PLAYER_CLASSES] = { 0 };
@@ -94,6 +104,23 @@ int Roster_LackingClass(gentity_t *ent, team_t team)
 	return best;
 }
 
+/// Nobody else on this side carries it: one of each heavy weapon is enough.
+static qboolean isSpare(const gentity_t *ent, team_t team, weapon_t weapon)
+{
+	int i;
+
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const gclient_t *client = &level.clients[level.sortedClients[i]];
+
+		if (client != ent->client && client->sess.sessionTeam == team && client->sess.latchPlayerType == PC_SOLDIER && client->sess.latchPlayerWeapon == weapon)
+		{
+			return qfalse;
+		}
+	}
+	return qtrue;
+}
+
 /// A weapon for the class. Most take the ordinary one; the odd ones make a team harder to read.
 weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team)
 {
@@ -105,8 +132,9 @@ weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team)
 	{
 		const weapon_t w = info->classPrimaryWeapons[i].weapon;
 
-		// Not yet for bots: what has to be set up first, thrown or steered.
-		if (w == WP_NONE || G_IsWeaponDisabled(ent, w) || (GetWeaponTableData(w)->type & (WEAPON_TYPE_MORTAR | WEAPON_TYPE_MG | WEAPON_TYPE_PANZER | WEAPON_TYPE_BEAM)))
+		const qboolean heavy = GetWeaponTableData(w)->type & (WEAPON_TYPE_MG | WEAPON_TYPE_PANZER | WEAPON_TYPE_BEAM | WEAPON_TYPE_MORTAR) ? qtrue : qfalse;
+
+		if (w == WP_NONE || G_IsWeaponDisabled(ent, w) || (heavy && !isSpare(ent, team, w)))
 		{
 			continue;
 		}
@@ -116,7 +144,25 @@ weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team)
 	{
 		return info->classPrimaryWeapons[0].weapon;
 	}
-	return found[random() < 0.7f ? 0 : rand() % count];
+	return found[random() < (class == PC_SOLDIER ? 0.35f : class == PC_ENGINEER ? 0.4f : 0.7f) ? 0 : rand() % count];
+}
+
+void Roster_Rethink(gentity_t *ent)
+{
+	const team_t team  = ent->client->sess.sessionTeam;
+	const int    class = botsClass.string[0] ? -1 : Team_NeededClass(ent, team);
+
+	if (class < 0 || class == ent->client->sess.latchPlayerType || G_IsClassFull(ent, class, team))
+	{
+		return;
+	}
+	ent->client->sess.latchPlayerType    = class;
+	ent->client->sess.latchPlayerWeapon  = Roster_PickWeapon(ent, class, team);
+	ent->client->sess.latchPlayerWeapon2 = BG_GetPlayerClassInfo(team, class)->classSecondaryWeapons[0].weapon;
+	if (trap_Cvar_VariableIntegerValue("bots_report"))
+	{
+		G_Printf("bots: %d comes back as %s\n", (int)(ent - g_entities), BG_ClassnameForNumber(class));
+	}
 }
 
 static qboolean nameTaken(const char *name)
@@ -156,6 +202,7 @@ static void addBot(void)
 	Info_SetValueForKey(userinfo, "rate", "25000");
 	Info_SetValueForKey(userinfo, "snaps", "20");
 	Info_SetValueForKey(userinfo, "ip", "bot");
+	Info_SetValueForKey(userinfo, LEVEL_KEY, va("%d", pickLevel()));
 	trap_SetUserinfo(num, userinfo);
 	reason = ClientConnect(num, qtrue, qtrue);
 	if (reason)
@@ -166,7 +213,6 @@ static void addBot(void)
 	}
 	Bots_ClientConnected(num, qtrue);
 	Relay_Player(num); // the server's program hears of everyone
-	bots[num].level = pickLevel();
 
 	ent = &g_entities[num];
 	if (botsTeam.string[0])

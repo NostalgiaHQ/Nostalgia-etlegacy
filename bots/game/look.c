@@ -35,19 +35,28 @@ float Look_Off(const look_t *look, const vec3_t from, const vec3_t at)
 	return (float)sqrt(Square(yaw) + Square(pitch - look->pitch));
 }
 
+/// A hand has weight: it speeds up, slows down before the mark, and goes a little past it when it was in a hurry.
 void Look_Turn(look_t *look, const skill_t *skill, float seconds)
 {
-	const float most  = MAX(60, skill->turn * look->haste) * seconds;
-	const float part  = MIN(1, seconds * (6 + skill->turn / 45));
-	float       yaw   = AngleNormalize180(look->wantYaw - look->yaw) * part;
-	float       pitch = (look->wantPitch - look->pitch) * part;
-	const float both  = (float)sqrt(yaw * yaw + pitch * pitch);
+	const float most  = MAX(60, skill->turn * look->haste);
+	const float quick = 7 + skill->turn / 45; // how hard it pulls
+	const float steps = 5, part = seconds / steps;
+	int         i;
 
-	if (both > most)
+	for (i = 0; i < steps; i++)
 	{
-		yaw   *= most / both;
-		pitch *= most / both;
+		const float yaw = AngleNormalize180(look->wantYaw - look->yaw), pitch = look->wantPitch - look->pitch;
+		float       both;
+
+		look->speed[0] += (yaw * quick * quick - 1.6f * quick * look->speed[0]) * part;
+		look->speed[1] += (pitch * quick * quick - 1.6f * quick * look->speed[1]) * part;
+		both            = (float)sqrt(Square(look->speed[0]) + Square(look->speed[1]));
+		if (both > most)
+		{
+			look->speed[0] *= most / both;
+			look->speed[1] *= most / both;
+		}
+		look->yaw   = AngleNormalize180(look->yaw + look->speed[0] * part);
+		look->pitch = Com_Clamp(-85, 85, look->pitch + look->speed[1] * part);
 	}
-	look->yaw   = AngleNormalize180(look->yaw + yaw);
-	look->pitch = Com_Clamp(-85, 85, look->pitch + pitch);
 }

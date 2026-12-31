@@ -23,10 +23,21 @@ typedef struct
 	doing_t kind;
 	int ent, target;
 	float value;
+	float far;               // this far away it is worth half as much
 	const objective_t *aim;
 	vec3_t at;
 	qboolean exact;          // at is the place itself; else look for one near the aim
 } choice_t;
+
+const char *Task_Name(doing_t kind)
+{
+	static const char *const names[DO_KINDS] = { "nothing", "build", "blow up", "defuse", "flag", "take", "bring", "return", "ride", "cover", "guard", "revive", "heal", "supply", "mend", "hunt", "mine", "escort" };
+
+	return names[kind];
+}
+
+// In the game's g_fireteams.c, without a header.
+qboolean G_IsOnFireteam(int entityNum, fireteamData_t **teamNum);
 
 static team_t teamOf(const gentity_t *ent)
 {
@@ -38,6 +49,19 @@ static int classOf(const gentity_t *ent)
 	return ent->client->sess.playerType;
 }
 
+static qboolean carries(const gentity_t *ent)
+{
+	return ent->client->ps.powerups[PW_REDFLAG] || ent->client->ps.powerups[PW_BLUEFLAG] ? qtrue : qfalse;
+}
+
+/// A person this bot is in a fireteam with: whoever invites a bot wants it along.
+static qboolean leads(const gentity_t *mate, const gentity_t *ent)
+{
+	fireteamData_t *one, *two;
+
+	return !(mate->r.svFlags & SVF_BOT) && G_IsOnFireteam(mate - g_entities, &one) && G_IsOnFireteam(ent - g_entities, &two) && one == two ? qtrue : qfalse;
+}
+
 /// How many others of its side are at it.
 static int others(const gentity_t *ent, doing_t kind, int target)
 {
@@ -46,6 +70,28 @@ static int others(const gentity_t *ent, doing_t kind, int target)
 	for (i = 0; i < level.maxclients; i++)
 	{
 		if (bots[i].ours && &g_entities[i] != ent && bots[i].alive && bots[i].task.kind == kind && bots[i].task.ent == target && teamOf(&g_entities[i]) == teamOf(ent))
+		{
+			count++;
+		}
+	}
+	return count;
+}
+
+/// People of its side who can do it and are there already: they get to do it, and the bots stand by.
+static int peopleAt(const gentity_t *ent, doing_t kind, const objective_t *aim)
+{
+	int i, count = 0;
+
+	if (kind != DO_BUILD && kind != DO_BLOW && kind != DO_DEFUSE)
+	{
+		return 0;
+	}
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const int       num    = level.sortedClients[i];
+		const gentity_t *other = &g_entities[num];
+
+		if (!(other->r.svFlags & SVF_BOT) && other->health > 0 && teamOf(other) == teamOf(ent) && classOf(other) == PC_ENGINEER && Distance(other->client->ps.origin, aim->mins) < 350)
 		{
 			count++;
 		}
@@ -90,17 +136,16 @@ static void put(choice_t *choices, int *count, int most, const choice_t *choice)
 }
 
 /// The value of an aim to this bot, before the way there is known; 0 when it is not for it.
-static float worth(const gentity_t *ent, const objective_t *aim, doing_t *kind)
+static float worth(const bot_t *bot, const gentity_t *ent, const objective_t *aim, doing_t *kind)
 {
 	static const int wanted[DO_KINDS] = { [DO_BUILD] = 1, [DO_BLOW] = 2, [DO_DEFUSE] = 2, [DO_FLAG] = 3, [DO_TAKE] = 3, [DO_BRING] = 1, [DO_RETURN] = 3, [DO_RIDE] = 3, [DO_COVER] = 2, [DO_GUARD] = 2 };
 	const int        class   = classOf(ent);
 	const qboolean   mine    = aim->team == teamOf(ent) ? qtrue : qfalse;
-	const qboolean   carries = ent->client->ps.powerups[PW_REDFLAG] || ent->client->ps.powerups[PW_BLUEFLAG] ? qtrue : qfalse;
 	float            value   = aim->value;
-	int              crowd;
+	int              crowd, most;
 
 	*kind = aim->kind;
-	if (carries)
+	if (carries(ent))
 	{
 		return mine && aim->kind == DO_BRING ? value : 0;
 	}
@@ -140,8 +185,10 @@ static float worth(const gentity_t *ent, const objective_t *aim, doing_t *kind)
 	{
 		value *= 0.7f; // it repairs instead
 	}
-	crowd = others(ent, *kind, aim->ent);
-	return value / (1 + 1.4f * MAX(0, crowd + 1 - wanted[*kind]) / wanted[*kind] + 0.15f * crowd);
+	crowd  = others(ent, *kind, aim->ent) + peopleAt(ent, *kind, aim);
+	most   = wanted[*kind] + (Team_IsMain(teamOf(ent), aim) && *kind == DO_BUILD ? 1 : 0) + (Team_IsMain(teamOf(ent), aim) && (*kind == DO_COVER || *kind == DO_GUARD || *kind == DO_RIDE) ? 3 : 0);
+	value *= Team_Weight(bot, ent, aim, *kind);
+	return value / (1 + 1.4f * MAX(0, crowd + 1 - most) / most + (Team_IsMain(teamOf(ent), aim) ? 0.05f : 0.15f) * crowd);
 }
 
 /// What a comrade or it needs.
@@ -158,13 +205,15 @@ static void addNeeds(const bot_t *bot, const gentity_t *ent, choice_t *choices, 
 		const gentity_t *mate  = &g_entities[num];
 		choice_t        choice;
 		float           distance;
+		const call_t    asks   = Call_Of(num, level.time);
+		const qboolean  helps  = Call_IsHelper(num, ent - g_entities, level.time);
 
 		if (mate == ent || teamOf(mate) != teamOf(ent) || (mate->client->ps.pm_flags & PMF_LIMBO))
 		{
 			continue;
 		}
 		distance = Distance(mate->client->ps.origin, ent->client->ps.origin);
-		if (distance > 2000)
+		if (distance > (helps ? 3000 : 2000))
 		{
 			continue;
 		}
@@ -176,26 +225,42 @@ static void addNeeds(const bot_t *bot, const gentity_t *ent, choice_t *choices, 
 		if (class == PC_MEDIC && mate->client->ps.pm_type == PM_DEAD && mate->client->ps.groundEntityNum != ENTITYNUM_NONE)
 		{
 			choice.kind  = DO_REVIVE;
-			choice.value = (60 + 90 * skill->team) * (distance < 1000 ? 1 : 0.6f);
+			choice.value = (60 + 90 * skill->team) * (distance < 1000 ? 1 : 0.6f) * (mate->r.svFlags & SVF_BOT ? 1 : 1.3f);
 		}
-		else if (class == PC_MEDIC && mate->health > 0 && healthShare(mate) < 0.7f && Act_Charged(ent, WP_MEDKIT) && distance < 1100)
+		else if (class == PC_MEDIC && mate->health > 0 && healthShare(mate) < (asks == CALL_MEDIC ? 0.95f : 0.7f) && Act_Charged(ent, WP_MEDKIT) && (distance < 1100 || helps))
 		{
 			choice.kind  = DO_HEAL;
 			choice.value = (20 + 110 * skill->team) * (1 - healthShare(mate));
 		}
-		else if (class == PC_FIELDOPS && mate->health > 0 && ammoShare(mate) < 0.5f && Act_Charged(ent, WP_AMMO) && distance < 1100)
+		else if (class == PC_FIELDOPS && mate->health > 0 && ammoShare(mate) < (asks == CALL_AMMO ? 0.95f : 0.5f) && Act_Charged(ent, WP_AMMO) && (distance < 1100 || helps))
 		{
 			choice.kind  = DO_SUPPLY;
 			choice.value = (20 + 110 * skill->team) * (0.8f - ammoShare(mate));
 		}
 		if (choice.kind)
 		{
+			if (asks)
+			{
+				choice.value += helps ? 110 : 30;
+			}
 			choice.value /= 1 + 2 * others(ent, choice.kind, num);
+			put(choices, count, most, &choice);
+		}
+		if (mate->health > 0 && (asks == CALL_FOLLOW || (asks == CALL_ENGINEER && helps) || leads(mate, ent)))
+		{
+			choice.kind  = DO_ESCORT;
+			choice.value = (asks ? 130 : 70) / (1 + 1.5f * MAX(0, others(ent, DO_ESCORT, num) - 1)) * (helps || leads(mate, ent) ? 1 : distance < 1000 ? 0.7f : 0);
+			put(choices, count, most, &choice);
+		}
+		if (carries(mate) && !carries(ent) && mate->health > 0)
+		{
+			choice.kind  = DO_ESCORT;
+			choice.value = 150 * (0.4f + 0.6f * skill->team) / (1 + MAX(0, others(ent, DO_ESCORT, num) - 1));
 			put(choices, count, most, &choice);
 		}
 	}
 	// Cabinets on the wall, packs on the floor.
-	for (i = MAX_CLIENTS; i < level.num_entities && (health < 0.6f || ammo < LOW_AMMO); i++)
+	for (i = MAX_CLIENTS; i < level.num_entities && level.time >= bot->mendTime && (health < 0.6f || ammo < LOW_AMMO); i++)
 	{
 		const gentity_t *thing = &g_entities[i];
 		choice_t        choice;
@@ -223,6 +288,7 @@ static void addNeeds(const bot_t *bot, const gentity_t *ent, choice_t *choices, 
 		{
 			continue;
 		}
+		choice.value /= 1 + 0.8f * others(ent, DO_MEND, i);
 		put(choices, count, most, &choice);
 	}
 	// A mine, when the charge for it is there. The one it has in mind stays the same.
@@ -319,11 +385,14 @@ qboolean Task_Holds(const bot_t *bot, const gentity_t *ent)
 	case DO_SUPPLY:
 		return g_entities[task->ent].health > 0 && ammoShare(&g_entities[task->ent]) < 0.7f && Act_Charged(ent, WP_AMMO) ? qtrue : qfalse;
 	case DO_MEND:
-		return g_entities[task->ent].inuse && g_entities[task->ent].r.linked && (healthShare(ent) < 0.95f || ammoShare(ent) < 0.8f) ? qtrue : qfalse;
+		return level.time >= bot->mendTime && g_entities[task->ent].inuse && g_entities[task->ent].r.linked && (healthShare(ent) < 0.95f || ammoShare(ent) < 0.8f) ? qtrue : qfalse;
 	case DO_HUNT:
 		return bot->enemy == task->ent ? qtrue : qfalse;
 	case DO_MINE:
 		return Mine_Holds(bot, ent);
+	case DO_ESCORT:
+		return g_entities[task->ent].inuse && g_entities[task->ent].health > 0
+		       && (carries(&g_entities[task->ent]) || Call_Of(task->ent, level.time) == CALL_FOLLOW || Call_Of(task->ent, level.time) == CALL_ENGINEER || leads(&g_entities[task->ent], ent)) ? qtrue : qfalse;
 	case DO_COVER:
 	case DO_GUARD:
 		for (i = 0; i < aimCount && aims[i].ent != task->ent; i++)
@@ -366,10 +435,11 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 		choice.aim    = &aims[i];
 		choice.ent    = aims[i].ent;
 		choice.target = aims[i].target;
-		choice.value  = worth(ent, &aims[i], &choice.kind);
+		choice.value  = worth(bot, ent, &aims[i], &choice.kind);
 		VectorAdd(aims[i].mins, aims[i].maxs, middle);
 		VectorScale(middle, 0.5f, middle);
-		choice.value /= 1 + Distance(middle, feet) / FAR;
+		choice.far    = bot->attacks && &aims[i] == Team_Main(teamOf(ent)) ? FAR * 4 : FAR;
+		choice.value /= 1 + Distance(middle, feet) / choice.far;
 		choice.value *= 0.85f + 0.3f * random(); // no two weigh things quite alike
 		if (bot->task.kind == choice.kind && bot->task.ent == choice.ent)
 		{
@@ -412,7 +482,7 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 			{
 				continue;
 			}
-			worthIt = choice->value * (1 + Distance(at, feet) / FAR) / (1 + length / FAR);
+			worthIt = choice->exact ? 0 : choice->value * (1 + Distance(at, feet) / choice->far) / (1 + length / choice->far);
 			if (choice->exact)
 			{
 				worthIt = choice->value / (1 + length / (FAR * 0.4f)); // a comrade far away is someone else's
@@ -460,6 +530,11 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 			VectorCopy(choice->aim->maxs, task->maxs);
 			VectorAdd(task->mins, task->maxs, task->watch);
 			VectorScale(task->watch, 0.5f, task->watch);
+			if ((task->kind == DO_COVER || task->kind == DO_GUARD) && choice->aim->away[teamOf(ent) == TEAM_AXIS ? 1 : 0] >= 0)
+			{
+				VectorCopy(choice->aim->from[teamOf(ent) == TEAM_AXIS ? 1 : 0], task->watch); // where they come from
+				task->watch[2] += 50;
+			}
 		}
 		else
 		{

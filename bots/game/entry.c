@@ -22,6 +22,7 @@ Q_EXPORT intptr_t vmMain(intptr_t command, intptr_t arg0, intptr_t arg1, intptr_
 	if (command == GAME_RUN_FRAME)
 	{
 		Bots_Frame((int)arg0);
+		Tally_Frame((int)arg0);
 	}
 	else if (command == GAME_SHUTDOWN)
 	{
@@ -43,14 +44,19 @@ Q_EXPORT intptr_t vmMain(intptr_t command, intptr_t arg0, intptr_t arg1, intptr_
 
 	result = G_vmMain(command, arg0, arg1, arg2, arg3, arg4, arg5, arg6);
 
+	if (command == GAME_CLIENT_COMMAND)
+	{
+		Bots_Command((int)arg0);
+	}
 	if (command == GAME_INIT)
 	{
 		Bots_Init();
+		Tally_Init();
 		Relay_Init();
 	}
 	else if (command == GAME_CLIENT_CONNECT && !result) // a result is the reason for turning the player away
 	{
-		Bots_ClientConnected((int)arg0, arg2 ? qtrue : qfalse);
+		Bots_ClientConnected((int)arg0, arg2 && Roster_Wanted() > 0 ? qtrue : qfalse);
 		Relay_Player((int)arg0);
 	}
 	else if (command == GAME_CLIENT_USERINFO_CHANGED)

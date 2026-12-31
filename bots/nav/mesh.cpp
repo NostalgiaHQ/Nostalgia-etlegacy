@@ -162,11 +162,14 @@ bool nav_s::start(std::string &why)
 	{
 		waiting.push_back(i);
 	}
+	rank.assign(map.solids.size(), 0);
+	std::vector<int> counts(map.models, 0);
 	for (int i = 0; i < (int)map.solids.size(); i++)
 	{
 		const Solid &s = map.solids[i];
 		if (s.model != 0)
 		{
+			rank[i] = counts[s.model]++;
 			moving.push_back(i);
 			continue;
 		}
@@ -181,7 +184,7 @@ bool nav_s::start(std::string &why)
 	}
 
 	// How the map's parts stand before the game says otherwise: what has yet to be built is missing, doors let through.
-	parts.assign(map.models, nav::Part{ false, { 0, 0, 0 }, 0 });
+	parts.assign(map.models, nav::Part{ false, { 0, 0, 0 }, 0, { 0, 0, 0 }, nullptr });
 	for (const nav::Entity &e : map.entities)
 	{
 		const char *model = e.get("model"), *kind = e.get("classname");
@@ -223,7 +226,36 @@ void nav_s::touch(const Solid &solid, Vec at)
 	}
 }
 
-void nav_s::change(int model, bool solid, Vec origin)
+/// Turns a solid as the game turns the part it belongs to: pitch, yaw and roll, in degrees.
+static Solid asTurned(const Solid &solid, Vec angles)
+{
+	const float rad = 3.14159265f / 180;
+	const float sp = std::sin(angles.x * rad), cp = std::cos(angles.x * rad), sy = std::sin(angles.y * rad), cy = std::cos(angles.y * rad), sr = std::sin(angles.z * rad), cr = std::cos(angles.z * rad);
+	const Vec ahead = { cp * cy, cp * sy, -sp }, left = { sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, sr * cp }, up = { cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp };
+	const auto turned = [&](Vec v) { return ahead * v.x + left * v.y + up * v.z; };
+	Solid out         = solid;
+	for (nav::Plane &p : out.planes)
+	{
+		p.n = turned(p.n);
+	}
+	out.mins = { 1e9f, 1e9f, 1e9f };
+	out.maxs = { -1e9f, -1e9f, -1e9f };
+	for (int i = 0; i < 8; i++)
+	{
+		const Vec v = turned(Vec{ i & 1 ? solid.maxs.x : solid.mins.x, i & 2 ? solid.maxs.y : solid.mins.y, i & 4 ? solid.maxs.z : solid.mins.z });
+		out.mins    = { std::min(out.mins.x, v.x), std::min(out.mins.y, v.y), std::min(out.mins.z, v.z) };
+		out.maxs    = { std::max(out.maxs.x, v.x), std::max(out.maxs.y, v.y), std::max(out.maxs.z, v.z) };
+	}
+	return out;
+}
+
+const Solid &nav_s::standing(const std::vector<nav::Part> &all, int solid) const
+{
+	const nav::Part &part = all[map.solids[solid].model];
+	return part.turned ? (*part.turned)[rank[solid]] : map.solids[solid];
+}
+
+void nav_s::change(int model, bool solid, Vec origin, Vec angles)
 {
 	if (model < 1 || model >= map.models)
 	{
@@ -231,26 +263,43 @@ void nav_s::change(int model, bool solid, Vec origin)
 	}
 	nav::Part &part        = parts[model];
 	const nav::Part before = part;
+	const auto whole       = [](float degrees) { return std::fmod(std::round(degrees) + 720.f, 360.f); };
 	origin                 = { std::round(origin.x), std::round(origin.y), std::round(origin.z) };
-	const bool same        = before.origin.x == origin.x && before.origin.y == origin.y && before.origin.z == origin.z;
+	angles                 = { whole(angles.x), whole(angles.y), whole(angles.z) };
+	const bool same        = before.origin.x == origin.x && before.origin.y == origin.y && before.origin.z == origin.z
+	                         && before.angles.x == angles.x && before.angles.y == angles.y && before.angles.z == angles.z;
 	if (before.solid == solid && (!solid || same))
 	{
 		return;
 	}
-	part.solid  = solid;
-	part.origin = origin;
 	for (int i : moving)
 	{
-		if (map.solids[i].model == model)
+		if (map.solids[i].model == model && before.solid)
 		{
-			if (before.solid)
+			touch(standing(parts, i), before.origin);
+		}
+	}
+	part.solid  = solid;
+	part.origin = origin;
+	part.angles = angles;
+	part.turned = nullptr;
+	if (angles.x != 0 || angles.y != 0 || angles.z != 0)
+	{
+		auto turned = std::make_shared<std::vector<Solid> >();
+		for (int i : moving)
+		{
+			if (map.solids[i].model == model)
 			{
-				touch(map.solids[i], before.origin);
+				turned->push_back(asTurned(map.solids[i], angles));
 			}
-			if (solid)
-			{
-				touch(map.solids[i], origin);
-			}
+		}
+		part.turned = turned;
+	}
+	for (int i : moving)
+	{
+		if (map.solids[i].model == model && solid)
+		{
+			touch(standing(parts, i), origin);
 		}
 	}
 }
@@ -261,12 +310,17 @@ uint64_t nav_s::keyOf(int square) const
 	uint64_t key = nav::hash(&square, sizeof(square));
 	for (int i : moving)
 	{
-		const Solid &s        = map.solids[i];
+		const Solid &s        = standing(parts, i);
 		const nav::Part &part = parts[s.model];
 		if ((part.solid || part.door) && Range(*this, s.mins + part.origin, s.maxs + part.origin, ROOM + REACH).holds(square % across, square / across))
 		{
 			const int what[5] = { i, part.door, (int)std::lround(part.origin.x), (int)std::lround(part.origin.y), (int)std::lround(part.origin.z) };
 			key               = nav::hash(what, sizeof(what), key);
+			if (part.turned)
+			{
+				const int how[3] = { (int)part.angles.x, (int)part.angles.y, (int)part.angles.z };
+				key              = nav::hash(how, sizeof(how), key);
+			}
 		}
 	}
 	return key;
@@ -411,9 +465,10 @@ void nav_s::findLinks(const nav::Job &job, const std::vector<nav::Edge> &edges, 
 	for (int i : moving)
 	{
 		const nav::Part &part = (*job.parts)[map.solids[i].model];
-		if (part.solid && !part.door && Range(*this, map.solids[i].mins + part.origin, map.solids[i].maxs + part.origin, ROOM + SIDE).holds(tx, ty))
+		const Solid &s        = standing(*job.parts, i);
+		if (part.solid && !part.door && Range(*this, s.mins + part.origin, s.maxs + part.origin, ROOM + SIDE).holds(tx, ty))
 		{
-			take(map.solids[i], part.origin);
+			take(s, part.origin);
 		}
 	}
 	for (const auto &ladder : ladders)
@@ -485,7 +540,7 @@ nav::Blob nav_s::work(const nav::Job &job) const
 		const nav::Part &part = (*job.parts)[map.solids[i].model];
 		if (part.solid && !part.door)
 		{
-			take(map.solids[i], part.origin);
+			take(standing(*job.parts, i), part.origin);
 		}
 	}
 	pile(blocks, size, w.context, *w.solid);
@@ -532,7 +587,7 @@ nav::Blob nav_s::work(const nav::Job &job) const
 	const bool shrunk = rcErodeWalkableArea(&w.context, MARGIN, *w.open);
 	for (int i : moving)
 	{
-		const Solid &s        = map.solids[i];
+		const Solid &s        = standing(*job.parts, i);
 		const nav::Part &part = (*job.parts)[s.model];
 		if (part.door)
 		{
