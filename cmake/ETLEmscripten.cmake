@@ -93,15 +93,14 @@ set(ETJS_LINK_FLAGS
 	"-sSTACK_SIZE=2097152"
 	"-sGL_MAX_TEMP_BUFFER_SIZE=16777216"
 	"-sFORCE_FILESYSTEM=1"
-	"-sEXPORTED_RUNTIME_METHODS=['callMain','ccall','cwrap','FS','setCanvasSize']"
+	"-sEXPORTED_RUNTIME_METHODS=['ccall','cwrap','FS']"
 	"-sEXPORTED_FUNCTIONS=['_main','_Cbuf_AddText','_Cvar_VariableIntegerValue']"
 	"-sEXIT_RUNTIME=0"
-	"-sINVOKE_RUN=0"
+	"-sMODULARIZE=1" # the page imports it and starts it with its own settings
+	"-sEXPORT_ES6=1"
+	"-sEXPORT_NAME=etlegacy"
 	"-sENVIRONMENT=web"
 	"-sMAIN_MODULE=0"
-	"-sSOCKET_DEBUG=0"
-	"-lwebsocket.js"
-	"-lidbfs.js"
 	"-lGL"
 	"-sERROR_ON_UNDEFINED_SYMBOLS=1"
 	"-Wl,-Map=etjs.map"
@@ -122,7 +121,6 @@ set(CMAKE_EXE_LINKER_FLAGS "${ETJS_LINK_FLAGS_STR}" CACHE STRING "ETJS wasm link
 add_definitions(-D__EMSCRIPTEN__=1)
 add_definitions(-DETLJS=1)
 add_definitions(-DNO_VM_COMPILED=1)
-add_definitions(-DFEATURE_RATING=1)
 add_definitions(-DCPUSTRING=\"emscripten-wasm\")
 
 # Vendored minizip (pk3)

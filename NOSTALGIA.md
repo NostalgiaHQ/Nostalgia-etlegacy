@@ -75,6 +75,7 @@ itself), `bots_peace 1` (nobody shoots) and `bots_report` (1 tells what they do,
 
 - Browser: `emcmake cmake -S . -B build-web -GNinja -DCMAKE_BUILD_TYPE=Release`, then
   `cmake --build build-web --target etl`. It makes `etjs.js` and `etjs.wasm`. Emscripten 7.0.5.
+  `etjs.js` is a module: `import` gives a function that takes the page's settings and hooks (`Module`) and starts the game.
 - Server: as upstream's, with `-DBUILD_CLIENT=OFF`. Keep `-DBUILD_CLIENT_MOD=ON`: the pack needs the client's libraries
   for the check of `sv_pure`.
 - On GitHub: `.github/workflows/engine.yml` builds the server for Linux x64, macOS and Windows x64, one pack with every
