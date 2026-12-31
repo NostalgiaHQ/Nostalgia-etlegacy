@@ -74,4 +74,8 @@ int Web_HudNearObjective(void);
 void Web_HudMap(void);                          // web/hud_map.c
 int Web_HudLayers(void);
 
+// Nostalgia's pictures on the walls (web/signs.c), inside a call of cgame too.
+void Web_LoadSigns(void);
+void Web_AddSigns(void);
+
 #endif // INCLUDE_WEB_HUD_H

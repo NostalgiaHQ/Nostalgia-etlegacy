@@ -34,6 +34,9 @@
  */
 
 #include "cg_local.h"
+#ifdef __EMSCRIPTEN__
+#include "../../web/hud.h"
+#endif
 
 /*
 =============================================================================
@@ -2695,6 +2698,9 @@ void CG_DrawActiveFrame(int serverTime, qboolean demoPlayback)
 		{
 			CG_AddPacketEntities();         // after calcViewValues, so predicted player state is correct
 			CG_AddMarks();
+#ifdef __EMSCRIPTEN__
+			Web_AddSigns(); // web/signs.c
+#endif
 
 			DEBUGTIME
 

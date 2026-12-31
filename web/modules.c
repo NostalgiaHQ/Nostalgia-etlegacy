@@ -45,6 +45,7 @@ MODULE(ui)
 void Web_HudNewGame(int lastCommand);
 void Web_HudBegin(void);
 void Web_HudEnd(void);
+void Web_LoadSigns(void); // web/signs.c
 
 static intptr_t cgame_Watched(int command, intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7,
                               intptr_t a8, intptr_t a9, intptr_t a10, intptr_t a11, intptr_t a12, intptr_t a13, intptr_t a14, intptr_t a15)
@@ -62,6 +63,7 @@ static intptr_t cgame_Watched(int command, intptr_t a0, intptr_t a1, intptr_t a2
 	}
 	else if (command == CG_INIT)
 	{
+		Web_LoadSigns();
 		Web_HudNewGame((int)a1);
 	}
 	return result;

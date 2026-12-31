@@ -26,7 +26,7 @@ endfunction()
 if(BUILD_CLIENT_MOD)
 	if(EMSCRIPTEN)
 		# Linked into the client: under names of its own (misc/web-names.sh), so that it shares nothing with the engine.
-		add_library(cgame STATIC ${CGAME_SRC} web/size_cgame.c
+		add_library(cgame STATIC ${CGAME_SRC} web/size_cgame.c web/signs.c
 			web/hud_cgame.c web/hud_state.c web/hud_marks.c web/hud_events.c web/hud_map.c)
 		target_compile_options(cgame PRIVATE "SHELL:-include ${CMAKE_SOURCE_DIR}/web/names_cgame.h")
 	else()
