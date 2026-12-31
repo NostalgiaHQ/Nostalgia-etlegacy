@@ -48,12 +48,25 @@ EM_JS(int, Web_GetCommand, (char *text, int max), {
 	return bytes.length;
 });
 
+// The game's text at this place, for what is told to the page: only JavaScript calls it. The game writes UTF-8, but its own
+// maps, and names from older games, are in Latin-1.
+EM_JS(int, Web_Text, (const char *text), {
+	var end = text;
+	var plain = true;
+	while (HEAPU8[end]) if (HEAPU8[end++] > 127) plain = false;
+	var bytes = HEAPU8.slice(text, end);
+	if (!plain) {
+		try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch (e) {}
+	}
+	return new TextDecoder("windows-1252").decode(bytes);
+});
+
 EM_JS(void, Web_TellState, (int state, int ping, int screen, const char *message), {
-	if (Module.onState) Module.onState(state, ping, screen, UTF8ToString(message));
+	if (Module.onState) Module.onState(state, ping, screen, Web_Text(message));
 });
 
 EM_JS(void, Web_TellStop, (const char *error), {
-	if (Module.onStop) Module.onStop(error ? UTF8ToString(error) : null);
+	if (Module.onStop) Module.onStop(error ? Web_Text(error) : null);
 });
 
 // Leaves every function the game is in, back to the browser. Emscripten takes this value as no error.

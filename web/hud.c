@@ -139,19 +139,19 @@ EM_JS(void, Web_TellMarks, (const int *numbers, int count), {
 });
 
 EM_JS(void, Web_TellEvent, (const char *kind, int a, int b, int c, int d, const char *text), {
-	try { Module.onEvent(UTF8ToString(kind), a, b, c, d, UTF8ToString(text)); } catch (e) { setTimeout(function () { throw e; }); }
+	try { Module.onEvent(Web_Text(kind), a, b, c, d, Web_Text(text)); } catch (e) { setTimeout(function () { throw e; }); }
 });
 
 EM_JS(void, Web_TellConfig, (int index, const char *text), {
-	try { Module.onConfig(index, UTF8ToString(text)); } catch (e) { setTimeout(function () { throw e; }); }
+	try { Module.onConfig(index, Web_Text(text)); } catch (e) { setTimeout(function () { throw e; }); }
 });
 
 EM_JS(void, Web_TellServerCommand, (const char *text), {
-	try { Module.onServerCommand(UTF8ToString(text)); } catch (e) { setTimeout(function () { throw e; }); }
+	try { Module.onServerCommand(Web_Text(text)); } catch (e) { setTimeout(function () { throw e; }); }
 });
 
 EM_JS(void, Web_TellMap, (const char *json), {
-	try { Module.onMap(UTF8ToString(json)); } catch (e) { setTimeout(function () { throw e; }); }
+	try { Module.onMap(Web_Text(json)); } catch (e) { setTimeout(function () { throw e; }); }
 });
 
 static qboolean web_ours  = qfalse;
