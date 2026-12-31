@@ -1,0 +1,12 @@
+diff --git a/src/game/g_active.c b/src/game/g_active.c
+index a81601a..08a6569 100644
+--- a/src/game/g_active.c
++++ b/src/game/g_active.c
+@@ -1711,6 +1711,7 @@ void ClientThink(int clientNum)
+ 		}
+ 		else
+ 		{
++			ent->client->realCmdServerTime = newcmd.serverTime;
+ 			ClientThink_cmd(ent, &newcmd);
+ 		}
+ 	}

@@ -1,0 +1,12 @@
+diff --git a/src/game/g_client.c b/src/game/g_client.c
+index 084617b..aef2aea 100644
+--- a/src/game/g_client.c
++++ b/src/game/g_client.c
+@@ -3454,6 +3454,7 @@ void ClientSpawn(gentity_t *ent, qboolean revived, qboolean teamChange, qboolean
+ 	// initialize animations and other things
+ 	client->ps.commandTime           = level.time - 100;
+ 	ent->client->pers.cmd.serverTime = level.time;
++	ent->client->realCmdServerTime   = level.time;
+ 
+ 	ClientThink(ent - g_entities);
+ 

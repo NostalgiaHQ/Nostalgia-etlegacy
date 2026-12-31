@@ -17,13 +17,29 @@ rules of its Arcade mode**, on the client and the server. `misc/clean-check.sh` 
 ## What is changed
 
 **A server runs upstream's code.** Every change in what it is built from is inside `#ifdef __EMSCRIPTEN__`, and
-`misc/server-check.sh` fails when one is not. The exception are later fixes of
-upstream's own that a server cannot do without: they are kept as patches in `misc/upstream`, and the check knows them.
-One so far: a Windows server crashed when a program reads what it prints, as Nostalgia does. Drop them when a new version
-of upstream comes in. Our bots are the one addition: files of their own in `bots/`, built in with
-`-DFEATURE_BOTS=ON`, which change no line of the game. The browser's own code is in `web/`, and everything the player sees comes
-from upstream's code: `src/cgame`, `src/ui`, `src/renderer` and `src/renderercommon` are upstream's (`src/ui` but for the
-return value of one function). Keep it so: mend what the browser needs in `web/`.
+`misc/server-check.sh` fails when one is not. The exception are later fixes of upstream's own, which we take before the
+release they come in: `misc/upstream` keeps each as a patch, and the check knows them. Drop them when a new version of
+upstream comes in. Our bots are the one addition: files of their own in `bots/`, built in with `-DFEATURE_BOTS=ON`, which
+change no line of the game.
+
+**Everything the player sees comes from upstream's code** too. `src/cgame` has only later fixes of theirs, which the
+same check covers; `src/ui` (but for the return value of one function), `src/renderer` and `src/renderercommon` are as
+released. Keep it so: mend what the browser needs in `web/`, where its own code is.
+
+The fixes we took, all from after v2.86.2:
+
+| Upstream's commit | What it mends |
+|---|---|
+| 47470ba | A Windows server crashed when a program reads what it prints, as Nostalgia does. |
+| 9192ffb (two parts) | Spectators could drop copies of an objective. A message made to do harm could be written past its end. |
+| 6ce25b9, a132e50 | Three `ref` commands crashed the server when typed in its console, and its help left some out. |
+| 394b409 | An engineer revived after a rifle grenade could not shoot. |
+| 22ec7a7 | Hits were judged at the wrong moment for players whose picture stutters. |
+| d657671 | A script error in a map ended a 64-bit Windows server. |
+| 518815d (one part) | A line of the server's output had no end. |
+| 30809d7 (one part), fc000a2 | A hurt friend coming into view was shown with full health. |
+| 93b7e65, 95a8b85 | Needless collision checks for each step a player's own game predicts. |
+| 140c589, 2bd3c0b, de058ab | The rifle grenade sat beside the rifle. |
 
 | Where | Change |
 |---|---|

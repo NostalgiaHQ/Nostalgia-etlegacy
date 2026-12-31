@@ -1,0 +1,12 @@
+diff --git a/src/game/g_local.h b/src/game/g_local.h
+index 83781ff..f07187d 100644
+--- a/src/game/g_local.h
++++ b/src/game/g_local.h
+@@ -1030,6 +1030,7 @@ struct gclient_s
+ 	qboolean warping;
+ 	qboolean warped;
+ 	int lastCmdRealTime;
++	int realCmdServerTime;                  ///< client-authored cmd serverTime - antilag rewind time
+ 	int cmdhead;                            ///< antiwarp command queue head
+ 	int cmdcount;                           ///< antiwarp command queue # valid commands
+ 	float cmddelta;                         ///< antiwarp command queue # valid commands

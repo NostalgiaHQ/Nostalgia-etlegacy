@@ -171,6 +171,9 @@ try {
   await until("on Oasis, with every bot in the game", 90, onMap("oasis"));
   await until("the bots know the map", 60, async () => log.includes("way finder ready"));
   await until("somebody was hit", 120, async () => /Kill: \d+/.test(log));
+  // Each of these ended the server before upstream's fix. The last one ends the match.
+  for (const ref of ["referee", "unreferee", "surrender", "surrender allies"]) await command(`ref ${ref}`);
+  await until("still there after a referee's commands", 5, async () => (await ask("getstatus")).includes("statusResponse"));
   await command("map battery");
   await until("on Battery, with every bot in the game", 90, onMap("battery"));
   if (!windows) {

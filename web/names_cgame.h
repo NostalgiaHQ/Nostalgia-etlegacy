@@ -106,6 +106,7 @@
 #define BG_SS_DeleteSpeaker cgame__BG_SS_DeleteSpeaker
 #define BG_SS_StoreSpeaker cgame__BG_SS_StoreSpeaker
 #define BG_SetConditionBitFlag cgame__BG_SetConditionBitFlag
+#define BG_SideArmStateForWeapon cgame__BG_SideArmStateForWeapon
 #define BG_SplineLength cgame__BG_SplineLength
 #define BG_StringHashValue cgame__BG_StringHashValue
 #define BG_StringHashValue_Lwr cgame__BG_StringHashValue_Lwr

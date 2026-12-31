@@ -58,6 +58,7 @@
 #define BG_PlayerTouchesObjective ui__BG_PlayerTouchesObjective
 #define BG_RaySphereIntersection ui__BG_RaySphereIntersection
 #define BG_RectContainsPoint ui__BG_RectContainsPoint
+#define BG_SideArmStateForWeapon ui__BG_SideArmStateForWeapon
 #define BG_SplineLength ui__BG_SplineLength
 #define BG_SurfaceForFootstep ui__BG_SurfaceForFootstep
 #define BG_TeamnameForNumber ui__BG_TeamnameForNumber
