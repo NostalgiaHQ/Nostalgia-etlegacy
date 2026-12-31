@@ -19,11 +19,11 @@ rules of its Arcade mode**, on the client and the server. `misc/clean-check.sh` 
 **A server runs upstream's code.** Every change in what it is built from is inside `#ifdef __EMSCRIPTEN__`, and
 `misc/server-check.sh` fails when one is not. The exception are later fixes of upstream's own, which we take before the
 release they come in: `misc/upstream` keeps each as a patch, and the check knows them. Drop them when a new version of
-upstream comes in. Our bots are the one addition: files of their own in `bots/`, built in with `-DFEATURE_BOTS=ON`, which
-change no line of the game.
+upstream comes in. Our bots and the admins' relay are the additions: files of their own in `bots/` and `admins/`, built in
+with `-DFEATURE_BOTS=ON`, which change no line of the game.
 
-**Everything the player sees comes from upstream's code** too. `src/cgame` has only later fixes of theirs, which the
-same check covers; `src/ui` (but for the return value of one function), `src/renderer` and `src/renderercommon` are as
+**Everything the player sees comes from upstream's code** too. `src/cgame` has only later fixes of theirs and one line
+for the signs in the browser, which the same check covers; `src/ui` (but for the return value of one function), `src/renderer` and `src/renderercommon` are as
 released. Keep it so: mend what the browser needs in `web/`, where its own code is.
 
 The fixes we took, all from after v2.86.2:
@@ -53,6 +53,7 @@ The fixes we took, all from after v2.86.2:
 | `web/hud_marks.c` | Inside `cgame`: team mates, objectives and mortar requests for the compass and the map. |
 | `web/hud_events.c` | Inside `cgame`: deaths, messages and things picked up, from every snapshot, also those a slow frame skips. |
 | `web/hud_map.c` | Inside `cgame`: what stays the same for a map: bounds, layers, texts, weapons. |
+| `web/signs.c`, `src/cgame/cg_view.c` | Inside `cgame`: pictures on a map's walls, where a server's pack has `signs/<map>.txt` and the shader `nostalgia/sign`. The one line in `cg_view.c` that draws them is for the browser only. |
 | `web/size_cgame.c`, `web/size_ui.c` | A new size for the picture during a game (`Web_Resize` in `web/page.c`). |
 | `web/modules.c`, `web/names_*.h`, `src/qcommon/vm.c` | `cgame` and `ui` are linked in, each under names of its own, and start anew for each map, as a desktop's do. A client plays only on servers built from the same commit. When a build stops at "duplicate symbol", run `misc/web-names.sh`. |
 | `src/qcommon/net_ip.c` | The page carries the packets (`Module.netSend`, `Module.netRecv`), to and from the one server it is connected to. Nothing else is ever sent. |
@@ -61,6 +62,14 @@ The fixes we took, all from after v2.86.2:
 | `src/qcommon/common.c` | In the browser the page's clock paces the game, memory is smaller, and the page may start the game with up to 96 commands. A server takes 32, as upstream's: give it a settings file. |
 | `src/sdl/sdl_glimp.c`, `sdl_input.c` | The renderer's own program does the brightness, so `r_gamma` works at once. The page locks and frees the mouse. |
 | `cmake/ETLSetupFeatures.cmake` | `-DWEB_CJSON=ON` builds a server with the browser client's copy of cJSON. |
+
+## The admins
+
+`admins/relay.c`, built into the game's library with the bots. A program beside the server decides who may do what; the
+game only passes things on. With the variable `nostalgia_relay` set to a secret, it prints who joins, leaves and begins, and
+what a player sends with `/admin <code>` in the chat or as `admin` and `oa_...`, each line after the secret. The program
+answers on the server's console: `oa_send`, `oa_tell`, `oa_drop`, `oa_team`, `oa_slay` and `oa_vote`. The lines are at the top
+of the file. Without the variable none of this is there.
 
 ## The bots
 
