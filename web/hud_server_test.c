@@ -57,7 +57,16 @@ static const char *Heard(const char *command)
 
 	Say(command);
 	Web_ServerFrame(WEB_HEARS_CONFIG | WEB_HEARS_SERVER, 0);
-	return said > before ? told[(said - 1) & 63] : "(nothing)";
+	return said > before ? told[before & 63] : "(nothing)";
+}
+
+// ... and what comes right after it, from us
+static const char *HeardThen(const char *command)
+{
+	const int before = said;
+
+	Heard(command);
+	return said > before + 1 ? told[(before + 1) & 63] : "(nothing)";
 }
 
 static void InSight(int client, int powerups)
@@ -98,6 +107,8 @@ int main(void)
 	Check("taken by the own side it is told whole", config[CS_MULTI_SPAWNTARGETS + 2], "\\s\\City\\x\\3\\y\\7\\t\\2\\c\\1");
 
 	Check("mates, things and a plain enemy pass", Heard("entnfo 0 5 0 -3 4 -90 2 0 1 2 90 4 0 5 6 0 5 10 32 58 10 7 1 2 30 306"), "entnfo 0 5 0 -3 4 -90 2 0 1 2 90 4 0 5 6 0 5 10 32 58 10 7 1 2 30 306");
+	Check("... and the enemy's class, which his configstring leaves out", HeardThen("entnfo 0 2 0 -3 4 -90 2 0 5 6 0 5"), "web_spotted 5 0");
+	Check("... none without an enemy", HeardThen("entnfo 0 2 0 -3 4 -90 2 4 1 2 300"), "(nothing)");
 	Check("a count that is too high is put right", Heard("entnfo 0 9 0 -3 4 -90 2"), "entnfo 0 1 0 -3 4 -90 2");
 	Check("an entry cut off is left out", Heard("entnfo 0 2 0 -3 4 -90 2 0 5 6"), "entnfo 0 1 0 -3 4 -90 2");
 	Check("an enemy who may be disguised, out of sight", Heard("entnfo 0 3 0 5 5 0 7 4 1 2 300 0 5 6 0 8"), "entnfo 0 1 4 1 2 300");
@@ -109,6 +120,7 @@ int main(void)
 	Check("a field ops has seen through him", Heard("entnfo 0 2 2 5 5 0 7 4 1 2 300"), "entnfo 0 1 4 1 2 300");
 	InSight(500, 0);
 	Check("who carries an objective has no disguise", Heard("entnfo 0 1 3 5 5 0 7"), "entnfo 0 1 3 5 5 0 7");
+	Check("... so his class is told", HeardThen("entnfo 0 2 3 5 5 0 7 0 5 6 0 5"), "web_spotted 7 4 5 0");
 	Check("no such player", Heard("entnfo 0 2 0 5 5 0 64 4 1 2 300"), "entnfo 0 1 4 1 2 300");
 	layers = 2;
 	Check("a map with layers", Heard("entnfo 0 4 0 5 5 1 0 7 4 1 2 0 300 7 1 2 0 30 306 0 5 6 1 0 5"), "entnfo 0 3 4 1 2 0 300 7 1 2 0 30 306 0 5 6 1 0 5");
@@ -121,6 +133,7 @@ int main(void)
 	// Only watching
 	Set(CS_PLAYERS + 2, "n\\Me\\t\\3\\sc\\1\\dn\\-1"); Heard("cs 691 \"...\"");
 	Check("one who watches hears all", Heard("entnfo 1 1 0 5 5 0 7 0 1 2 90 4"), "entnfo 1 1 0 5 5 0 7 0 1 2 90 4");
+	Check("... each class is in its configstring", HeardThen("entnfo 1 1 0 5 5 0 7 0 1 2 90 4"), "(nothing)");
 	Check("... and sees all spawn points", config[CS_MULTI_SPAWNTARGETS], "\\s\\Garrison\\x\\7\\y\\4\\t\\1\\c\\5");
 
 	// Commands that nobody heard are not told later, and none twice

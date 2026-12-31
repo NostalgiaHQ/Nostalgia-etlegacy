@@ -104,6 +104,8 @@
  * onServerCommand(text)  Each command of the server once, in order, except the configstrings'. In sc0 and sc1 an enemy's
  *   powerups hold only the objective he carries. In entnfo, what the player's side has spotted, an enemy is left out when he
  *   may be in disguise, and the counts are right (the server's own can be too high). Nothing comes when nothing is left.
+ *   Right after it comes a line of our own when enemies are in it: web_spotted, then client and class PC_* of each, as the
+ *   game draws their class on the map. Who only watches has every class in the configstrings.
  *
  * onMap(json)            Once a map: name, longName, gameType (GT_*), bounds [left, top, right, bottom] of the picture (or
  *   null), layers [the height each ends at], pictures [paths without an ending, one a layer], briefing {axis, allies,

@@ -192,9 +192,10 @@ static qboolean Web_IsHidden(int type, int client)
  * A covert ops who has one in view puts him in the whole side's list, with his number, and so may a field ops who sees
  * through him. The game draws him there like a mate. A page could not know that it has to, so he is left out, as he is
  * while no covert ops looks at him. The field ops still hears it of the one under his crosshair (onHud).
+ * @param[out] classes of the enemies in it, which the game draws and their configstrings here leave out: " client class" each
  * @return NULL when nothing is left: the server sends nothing then either
  */
-static const char *Web_Spotted(const char *command)
+static const char *Web_Spotted(const char *command, char *classes, int size)
 {
 	static char text[MAX_STRING_CHARS];
 	char        list[MAX_STRING_CHARS];
@@ -203,7 +204,8 @@ static const char *Web_Spotted(const char *command)
 	char        *end;
 	int         i, count = 0;
 
-	list[0] = 0;
+	list[0]    = 0;
+	classes[0] = 0;
 	for (i = 0; i < 3 && *at; i++) // the command's name, and how many the server says there are of each side: at times too many
 	{
 		at += strcspn(at, " ");
@@ -232,6 +234,10 @@ static const char *Web_Spotted(const char *command)
 		}
 		Q_strcat(list, sizeof(list), va(" %.*s", (int)(at - first), first));
 		count++;
+		if (type <= ME_PLAYER_OBJECTIVE && Web_TeamOf(who) != web_team)
+		{
+			Q_strcat(classes, size, va(" %i %i", (int)who, Q_atoi(Info_ValueForKey(Web_Config(CS_PLAYERS + who), "c"))));
+		}
 	}
 	Com_sprintf(text, sizeof(text), "entnfo %i %i%s", web_team == TEAM_AXIS ? count : 0, web_team == TEAM_AXIS ? 0 : count, list);
 	return count ? text : NULL;
@@ -239,6 +245,9 @@ static const char *Web_Spotted(const char *command)
 
 static void Web_PassCommand(const char *command, int hears)
 {
+	char classes[MAX_STRING_CHARS];
+
+	classes[0] = 0;
 	if (!Q_strncmp(command, "cs ", 3) || !Q_strncmp(command, "bcs2 ", 5))
 	{
 		int index = Q_atoi(strchr(command, ' ') + 1);
@@ -259,11 +268,15 @@ static void Web_PassCommand(const char *command, int hears)
 	}
 	else if (!Q_strncmp(command, "entnfo ", 7) && !web_over && web_team != TEAM_SPECTATOR)
 	{
-		command = Web_Spotted(command);
+		command = Web_Spotted(command, classes, sizeof(classes));
 	}
 	if (command)
 	{
 		Web_TellServerCommand(command);
+	}
+	if (classes[0])
+	{
+		Web_TellServerCommand(va("web_spotted%s", classes));
 	}
 }
 
