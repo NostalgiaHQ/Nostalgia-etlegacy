@@ -16,6 +16,7 @@
  *   onState(state, ping, screen, message)    when one of them changes: connstate_t, the ping, WEB_SCREEN_* below, and
  *                                            why the last game ended
  *   onStop(error)                            the game has ended for good; error is null after a plain quit
+ * What a HUD of the page's own needs is in hud.c.
  */
 
 #include <emscripten.h>
@@ -25,7 +26,9 @@
 
 #define WEB_COMMANDS_PER_FRAME 64
 
-// What is over the game, and how the player is. The page needs it for the mouse, and for what it shows itself.
+// What is over the game, and how the player is. The page needs it for the mouse, and for what it shows itself. While the
+// page draws the HUD (Web_OwnHud in hud.c) the first two stay away during a match: the game's screens are shut before
+// anybody sees them.
 #define WEB_SCREEN_CGAME        1  // the team screen, the debriefing: they take the mouse
 #define WEB_SCREEN_MENU         2  // one of the game's menus, or a line to type in
 #define WEB_SCREEN_CONSOLE      4

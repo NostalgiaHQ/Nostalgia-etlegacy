@@ -231,7 +231,7 @@ if(BUILD_MOD)
 endif(BUILD_MOD)
 
 if(EMSCRIPTEN AND BUILD_CLIENT AND BUILD_CLIENT_MOD)
-	target_sources(etl PRIVATE web/page.c web/modules.c)
+	target_sources(etl PRIVATE web/page.c web/modules.c web/hud.c web/hud_server.c)
 	# The linker lays the variables out in this order, and web/modules.c needs each module's in one piece.
 	foreach(module cgame ui)
 		foreach(edge begin end)

@@ -27,6 +27,13 @@ return value of one function). Keep it so: mend what the browser needs in `web/`
 | `cmake/ETLEmscripten.cmake` and other `cmake` files | The browser build, with the few libraries it needs (`web/third_party`). |
 | `web/gl_fixed.c`, `web/include/GL/glew.h` | The desktop OpenGL the classic renderer uses, made of WebGL 2: matrices, two textures at once, alpha test, fog, a clip plane, vertex arrays, and its shader programs translated. |
 | `web/page.c` | What the page and the game tell each other: keys, mouse, commands, the state of the game, and why it ended. The list is at the top of the file. |
+| `web/hud.c`, `web/hud.h` | The link to a HUD and menus in the page: hides the game's own on request, sends commands, and calls the page's hooks. The list of hooks with every field is at the top of `web/hud.c`. |
+| `web/hud_server.c` | The configstrings and the server's commands for the page, without what the player may not know of the enemy: his spawn points, and one on the map who may be in disguise. `web/hud_server_test.c` checks it without a game (the command is at its top). |
+| `web/hud_cgame.c` | Inside `cgame`: hides the game's HUD, keeps its screens shut (a campaign's team screen too), and lets the debriefing ask for its numbers without drawing. |
+| `web/hud_state.c` | Inside `cgame`: the numbers of the player's own HUD, by the rules of the game's. |
+| `web/hud_marks.c` | Inside `cgame`: team mates, objectives and mortar requests for the compass and the map. |
+| `web/hud_events.c` | Inside `cgame`: deaths, messages and things picked up, from every snapshot, also those a slow frame skips. |
+| `web/hud_map.c` | Inside `cgame`: what stays the same for a map: bounds, layers, texts, weapons. |
 | `web/size_cgame.c`, `web/size_ui.c` | A new size for the picture during a game (`Web_Resize` in `web/page.c`). |
 | `web/modules.c`, `web/names_*.h`, `src/qcommon/vm.c` | `cgame` and `ui` are linked in, each under names of its own, and start anew for each map, as a desktop's do. A client plays only on servers built from the same commit. When a build stops at "duplicate symbol", run `misc/web-names.sh`. |
 | `src/qcommon/net_ip.c` | The page carries the packets (`Module.netSend`, `Module.netRecv`), to and from the one server it is connected to. Nothing else is ever sent. |

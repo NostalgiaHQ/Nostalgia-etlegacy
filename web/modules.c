@@ -14,6 +14,7 @@
 
 #include "../src/qcommon/q_shared.h"
 #include "../src/qcommon/qcommon.h"
+#include "../src/cgame/cg_public.h"
 
 typedef intptr_t (QDECL *syscall_t)(intptr_t arg, ...);
 
@@ -40,9 +41,35 @@ typedef struct
 MODULE(cgame)
 MODULE(ui)
 
-#define ENTRY(name) { # name, name ## __dllEntry, name ## _Entry, (char *)name ## _begin_data, (char *)name ## _end_data, (char *)name ## _begin_bss, (char *)name ## _end_bss, NULL }
+// The page's HUD has work around each picture of cgame's (web/hud.c).
+void Web_HudNewGame(int lastCommand);
+void Web_HudBegin(void);
+void Web_HudEnd(void);
 
-static module_t modules[] = { ENTRY(cgame), ENTRY(ui) };
+static intptr_t cgame_Watched(int command, intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6, intptr_t a7,
+                              intptr_t a8, intptr_t a9, intptr_t a10, intptr_t a11, intptr_t a12, intptr_t a13, intptr_t a14, intptr_t a15)
+{
+	intptr_t result;
+
+	if (command == CG_DRAW_ACTIVE_FRAME)
+	{
+		Web_HudBegin();
+	}
+	result = cgame_Entry(command, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
+	if (command == CG_DRAW_ACTIVE_FRAME)
+	{
+		Web_HudEnd();
+	}
+	else if (command == CG_INIT)
+	{
+		Web_HudNewGame((int)a1);
+	}
+	return result;
+}
+
+#define ENTRY(name, entry) { # name, name ## __dllEntry, entry, (char *)name ## _begin_data, (char *)name ## _end_data, (char *)name ## _begin_bss, (char *)name ## _end_bss, NULL }
+
+static module_t modules[] = { ENTRY(cgame, cgame_Watched), ENTRY(ui, ui_Entry) };
 
 /**
  * @brief Loads a linked-in module as if from its file
