@@ -92,6 +92,8 @@ waypoint file. Build with `-DFEATURE_OMNIBOT=OFF`, so that its interface in `ven
 | `bots/game/shun.c` | Places to walk round: mines a side knows of, and where a bot got stuck. And where many of a side fell lately: those who attack look for another way. |
 | `bots/game/tally.c` | Counts how a match went, for tests: `bots_tally 1`. Counts anyone, not only our bots. |
 | `bots/game/mine.c` | Picks places for mines on the enemy's way, for the side that defends. |
+| `bots/game/mount.c` | The machine guns that stand on the map: which is worth manning, and what whoever mans one does. |
+| `bots/game/spot.c` | The field ops' binoculars: calls for shells on those who are far away. |
 | `bots/game/aims.c`, `task.c`, `act.c` | What the map asks of each side, read from the map's own triggers; what each bot does about it; how it builds, blows up, defuses, revives and supplies. |
 | `bots/game/walk.c`, `leap.c` | Walks along a way: corners, doors, water, other players, getting free. Drops, jumps and ladders. |
 | `bots/nav/map.cpp`, `space.cpp` | Reads the solids of a map file, and tells what a player's box fits through. |

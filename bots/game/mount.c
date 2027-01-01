@@ -1,0 +1,259 @@
+/*
+ * Nostalgia: bots for ET: Legacy
+ * Copyright (C) 2026 Tautvydas Derzinskas
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation, version 3. It comes with NO WARRANTY; see COPYING.txt.
+ */
+/**
+ * @file mount.c
+ * @brief The machine guns that stand on the map: which is worth manning, and what whoever mans one does there.
+ */
+#include "bots.h"
+
+#define GUN_FAR     2600.f // it can hold what is this near
+#define GUN_WALK    1500.f // nobody goes further for one
+#define GUN_CLOSE   180.f  // who comes this near has got past it
+#define FRESH       5000   // ms: an enemy seen then is a reason to go there
+#define IDLE        25000  // ms without anyone to fire at, then there is better to do
+#define HOT         200    // of 255: lets it cool before it jams
+#define COOLED      110
+#define AGAIN       12000  // ms before it takes one again that it has just left
+#define PRESSES     6      // tries to take hold of it this often
+
+qboolean Mount_Mans(const gentity_t *ent)
+{
+	return ent->client->ps.persistant[PERS_HWEAPON_USE] && ent->active ? qtrue : qfalse;
+}
+
+static void report(const gentity_t *ent, const char *what, int now)
+{
+	if (trap_Cvar_VariableIntegerValue("bots_report"))
+	{
+		G_Printf("%8d bots: %d gun: %s\n", now, (int)(ent - g_entities), what);
+	}
+}
+
+/// It works, and nobody else has it.
+static qboolean isFree(const gentity_t *gun, const gentity_t *ent)
+{
+	return gun->inuse && gun->r.linked && gun->s.eType == ET_MG42_BARREL && gun->health > 0 && !gun->s.frame && gun->takedamage && gun->entstate == STATE_DEFAULT
+	       && (gun->r.ownerNum == ent->s.number || gun->r.ownerNum == gun->s.number || !gun->active) ? qtrue : qfalse;
+}
+
+static void muzzleOf(const gentity_t *gun, vec3_t out)
+{
+	VectorCopy(gun->s.pos.trBase, out);
+	out[2] += gun->spawnflags & 1 ? 16 : 0;
+}
+
+void Mount_Muzzle(const gentity_t *ent, vec3_t out)
+{
+	const gentity_t *gun = &g_entities[ent->client->ps.viewlocked_entNum];
+	int             i;
+
+	if (gun->s.eType != ET_MG42_BARREL || gun->r.ownerNum != ent->s.number)
+	{
+		for (i = MAX_CLIENTS, gun = NULL; i < level.num_entities && !gun; i++)
+		{
+			gun = g_entities[i].inuse && g_entities[i].s.eType == ET_MG42_BARREL && g_entities[i].r.ownerNum == ent->s.number ? &g_entities[i] : NULL;
+		}
+	}
+	if (!gun)
+	{
+		See_Eyes(ent, out);
+		return;
+	}
+	muzzleOf(gun, out);
+}
+
+/// The gun turns this far: as far up as varc says, and half of that down.
+static qboolean turnsTo(const gentity_t *gun, const vec3_t at)
+{
+	vec3_t muzzle, way, angles;
+	float  up;
+
+	muzzleOf(gun, muzzle);
+	VectorSubtract(at, muzzle, way);
+	vectoangles(way, angles);
+	up = -AngleNormalize180(angles[PITCH] - gun->s.angles[PITCH]);
+	return VectorLength(way) > GUN_CLOSE && fabs(AngleNormalize180(angles[YAW] - gun->s.angles[YAW])) < gun->harc && up < gun->varc && up > -gun->varc / 2 ? qtrue : qfalse;
+}
+
+/// It turns this far, and nothing solid is in between.
+static qboolean covers(const gentity_t *gun, const vec3_t at)
+{
+	vec3_t  muzzle;
+	trace_t tr;
+
+	muzzleOf(gun, muzzle);
+	if (Distance(at, muzzle) > GUN_FAR || !turnsTo(gun, at))
+	{
+		return qfalse;
+	}
+	trap_Trace(&tr, muzzle, NULL, NULL, at, gun->s.number, CONTENTS_SOLID);
+	return tr.fraction > 0.97f || tr.entityNum == gun->mg42BaseEnt ? qtrue : qfalse;
+}
+
+/// The other side comes this way to something that matters: where to look, if the gun holds such a place.
+static qboolean watches(const gentity_t *gun, team_t team, vec3_t out)
+{
+	const int enemy = team == TEAM_AXIS ? 1 : 0;
+	int       i, k;
+
+	for (i = 0; i < aimCount; i++)
+	{
+		vec3_t places[2];
+
+		if (aims[i].value < 50 || aims[i].away[enemy] < 0)
+		{
+			continue;
+		}
+		VectorCopy(aims[i].from[enemy], places[0]);
+		VectorAdd(aims[i].mins, aims[i].maxs, places[1]);
+		VectorScale(places[1], 0.5f, places[1]);
+		places[1][2] = aims[i].spotCount ? aims[i].spots[0][2] : aims[i].mins[2];
+		for (k = 0; k < 2; k++)
+		{
+			places[k][2] += 50;
+			if (covers(gun, places[k]))
+			{
+				VectorCopy(places[k], out);
+				return qtrue;
+			}
+		}
+	}
+	return qfalse;
+}
+
+/// Right behind it, where the game puts whoever takes it.
+static qboolean standBehind(const gentity_t *gun, vec3_t out)
+{
+	vec3_t forward, at;
+
+	AngleVectors(gun->s.angles, forward, NULL, NULL);
+	VectorMA(gun->r.currentOrigin, -42, forward, at);
+	at[2] -= 24;
+	return Nav_Place(botNav, at, 30, out) && fabs(out[2] - at[2]) < 48 ? qtrue : qfalse;
+}
+
+float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand, vec3_t watch, int now)
+{
+	const gentity_t *gun = &g_entities[num];
+	const skill_t   *skill = Skill_Get(bot->level);
+	const qboolean  mine = Mount_Mans(ent) && gun->r.ownerNum == ent->s.number ? qtrue : qfalse;
+	float           value = 0;
+	int             i, seen = 0;
+
+	if (gun->s.eType != ET_MG42_BARREL || !isFree(gun, ent) || now < bot->mountTime || Distance(gun->r.currentOrigin, ent->client->ps.origin) > GUN_WALK)
+	{
+		return 0;
+	}
+	for (i = 0; i < level.maxclients; i++)
+	{
+		const sight_t *sight = &bot->sight[i];
+
+		if (sight->seenTime && now - sight->seenTime < (mine ? IDLE : FRESH) && covers(gun, sight->at))
+		{
+			if (!seen++)
+			{
+				VectorCopy(sight->at, watch);
+			}
+		}
+	}
+	if (seen)
+	{
+		value = 105 + 25 * MIN(3, seen - 1);
+	}
+	else if (!bot->attacks && watches(gun, ent->client->sess.sessionTeam, watch))
+	{
+		value = 80;
+	}
+	if (value <= 0 || !standBehind(gun, stand))
+	{
+		return 0;
+	}
+	value *= ent->client->sess.playerType == PC_MEDIC || ent->client->sess.playerType == PC_ENGINEER ? 0.7f : 1;
+	value *= bot->attacks ? 0.8f : 1; // it does not win the map for who has to get somewhere
+	return value * (0.45f + 0.55f * skill->care);
+}
+
+qboolean Mount_Holds(const bot_t *bot, const gentity_t *ent)
+{
+	return isFree(&g_entities[bot->task.ent], ent);
+}
+
+void Mount_Take(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
+{
+	const gentity_t *gun = &g_entities[bot->task.ent];
+	vec3_t          at, eyes;
+
+	See_Eyes(ent, eyes);
+	VectorAdd(gun->r.absmin, gun->r.absmax, at);
+	VectorScale(at, 0.5f, at);
+	Look_At(&bot->look, eyes, at, 1);
+	if (Distance(at, eyes) > 92 || Look_Off(&bot->look, eyes, at) > 8 || ent->client->buttons & BUTTON_ACTIVATE)
+	{
+		return;
+	}
+	cmd->buttons |= BUTTON_ACTIVATE;
+	report(ent, "reaches for it", now);
+	if (++bot->task.stage > PRESSES)
+	{
+		bot->mountTime = now + AGAIN; // it can't be had from here
+		bot->task.kind = DO_NOTHING;
+		bot->thinkTime = 0;
+	}
+}
+
+qboolean Mount_Think(bot_t *bot, const gentity_t *ent, qboolean fighting, usercmd_t *cmd, int now)
+{
+	const char *leaves = bot->task.kind != DO_MAN ? "leaves for another task" : NULL;
+	vec3_t   muzzle;
+
+	if (!Mount_Mans(ent))
+	{
+		return qfalse;
+	}
+	bot->walk.going = qfalse;
+	// Somebody it can't turn the gun to: one who got round it, or who shoots from the side.
+	if (bot->enemy >= 0 && bot->sight[bot->enemy].sees && !turnsTo(&g_entities[ent->client->ps.viewlocked_entNum], bot->sight[bot->enemy].at) && (now - bot->hurtTime < 1500 || Distance(bot->sight[bot->enemy].at, ent->client->ps.origin) < 500))
+	{
+		leaves = "leaves, one is beside it";
+	}
+	if (ent->health < 45 && now - bot->hurtTime < 800)
+	{
+		leaves = "leaves, hurt";
+	}
+	if (leaves)
+	{
+		cmd->buttons &= ~BUTTON_ATTACK;
+		if (!(ent->client->buttons & BUTTON_ACTIVATE))
+		{
+			report(ent, leaves, now);
+			cmd->buttons  |= BUTTON_ACTIVATE;
+			bot->mountTime = now + AGAIN;
+			if (bot->task.kind == DO_MAN)
+			{
+				bot->task.kind = DO_NOTHING;
+				bot->thinkTime = 0;
+			}
+		}
+		return qtrue;
+	}
+	if (ent->client->ps.curWeapHeat > HOT || (bot->heavy.cools && ent->client->ps.curWeapHeat > COOLED))
+	{
+		bot->heavy.cools = qtrue;
+		cmd->buttons    &= ~BUTTON_ATTACK;
+	}
+	else
+	{
+		bot->heavy.cools = qfalse;
+	}
+	if (!fighting)
+	{
+		Mount_Muzzle(ent, muzzle);
+		Look_At(&bot->look, muzzle, bot->task.watch, 0.5f);
+	}
+	return qtrue;
+}

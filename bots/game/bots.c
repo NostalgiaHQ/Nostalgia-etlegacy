@@ -11,6 +11,8 @@
  */
 #include "bots.h"
 
+#define HEARS_FALL 1800.f // a medic this near looks at once whether to help who fell
+
 nav_t *botNav;
 
 bot_t bots[MAX_CLIENTS];
@@ -372,6 +374,21 @@ static void tellStill(bot_t *bot, const gentity_t *ent, const usercmd_t *cmd, qb
 	}
 }
 
+/// Somebody fell: the medics nearby think again at once, not when they next would have.
+static void wakeMedics(const gentity_t *fallen)
+{
+	int i;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (bots[i].ours && bots[i].alive && bots[i].task.kind != DO_REVIVE && g_entities[i].client->sess.playerType == PC_MEDIC && g_entities[i].client->sess.sessionTeam == fallen->client->sess.sessionTeam
+		    && Distance(g_entities[i].client->ps.origin, fallen->client->ps.origin) < HEARS_FALL)
+		{
+			bots[i].thinkTime = 0;
+		}
+	}
+}
+
 static void think(int num, int now)
 {
 	bot_t     *bot = &bots[num];
@@ -414,6 +431,7 @@ static void think(int num, int now)
 			Com_Memset(&bot->task, 0, sizeof(bot->task));
 			Com_Memset(&bot->toss, 0, sizeof(bot->toss));
 			Com_Memset(&bot->heavy, 0, sizeof(bot->heavy));
+			Com_Memset(&bot->spot, 0, sizeof(bot->spot));
 			bot->walk.going      = qfalse;
 			bot->walk.leap.going = qfalse; // it may have died in the air: it would hang there for ever
 			bot->thinkTime       = 0;
@@ -427,7 +445,11 @@ static void think(int num, int now)
 		presses    = Act_Presses(bot, ent);
 		cmd.weapon = Fight_ToRun(bot, ent, now);
 		fighting   = !presses && Fight_Think(bot, ent, &cmd, now) ? qtrue : qfalse;
-		busy       = !presses && !botsPeace.integer && (Heavy_Think(bot, ent, &cmd, now) || Satchel_Think(bot, ent, &cmd, now) || Throw_Think(bot, ent, &cmd, now)) ? qtrue : qfalse;
+		busy       = !presses && !botsPeace.integer && bot->task.kind != DO_REVIVE && !Mount_Mans(ent) && (Spot_Think(bot, ent, &cmd, now) || Heavy_Think(bot, ent, &cmd, now) || Satchel_Think(bot, ent, &cmd, now) || Throw_Think(bot, ent, &cmd, now)) ? qtrue : qfalse;
+		if (Mount_Think(bot, ent, fighting, &cmd, now))
+		{
+			busy = qtrue;
+		}
 		Look_Turn(&bot->look, skill, (level.time - level.previousTime) / 1000.f);
 		if (bot->goalSerial != goalSerial && botsGoal.string[0] && now >= bot->retryTime)
 		{
@@ -454,6 +476,10 @@ static void think(int num, int now)
 		if (!botsPeace.integer && Throw_Flee(bot, ent, &cmd, now))
 		{
 			busy = qtrue;
+			if (Mount_Mans(ent) && !(ent->client->buttons & BUTTON_ACTIVATE))
+			{
+				cmd.buttons |= BUTTON_ACTIVATE; // lets go of the gun first
+			}
 		}
 		else if (busy)
 		{
@@ -520,6 +546,7 @@ static void think(int num, int now)
 				bot->giveUpTime = 600 + rand() % 2200; // before the wave
 				Roster_Rethink(ent);
 				Shun_Fell(ent, now);
+				wakeMedics(ent);
 				bot->goalSerial = 0; // sets out again after the next start
 				bot->walk.going = qfalse;
 				if (botsReport.integer)

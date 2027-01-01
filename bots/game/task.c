@@ -27,12 +27,13 @@ typedef struct
 	float far;               // this far away it is worth half as much
 	const objective_t *aim;
 	vec3_t at;
+	vec3_t watch;            // where to look from there, for a machine gun
 	qboolean exact;          // at is the place itself; else look for one near the aim
 } choice_t;
 
 const char *Task_Name(doing_t kind)
 {
-	static const char *const names[DO_KINDS] = { "nothing", "build", "blow up", "defuse", "flag", "take", "bring", "return", "press", "ride", "cover", "guard", "revive", "heal", "supply", "mend", "hunt", "mine", "escort" };
+	static const char *const names[DO_KINDS] = { "nothing", "build", "blow up", "defuse", "flag", "take", "bring", "return", "press", "ride", "cover", "guard", "revive", "heal", "supply", "mend", "hunt", "mine", "escort", "man" };
 
 	return names[kind];
 }
@@ -248,7 +249,7 @@ static void addNeeds(const bot_t *bot, const gentity_t *ent, choice_t *choices, 
 		if (class == PC_MEDIC && mate->client->ps.pm_type == PM_DEAD && mate->client->ps.groundEntityNum != ENTITYNUM_NONE)
 		{
 			choice.kind  = DO_REVIVE;
-			choice.value = (60 + 90 * skill->team) * (distance < 1000 ? 1 : 0.6f) * (mate->r.svFlags & SVF_BOT ? 1 : 1.3f);
+			choice.value = (90 + 130 * skill->team) * (distance < 600 ? 1.3f : distance < 1200 ? 1 : 0.6f) * (mate->r.svFlags & SVF_BOT ? 1 : 1.3f);
 			if (bot->task.kind == DO_REVIVE && bot->task.ent == num)
 			{
 				choice.value *= distance < 400 ? 2.5f : 1.5f; // half way there is no time for anybody's scratches
@@ -317,6 +318,29 @@ static void addNeeds(const bot_t *bot, const gentity_t *ent, choice_t *choices, 
 		}
 		choice.value /= 1 + 0.8f * others(ent, DO_MEND, i);
 		put(choices, count, most, &choice);
+	}
+	// A machine gun of the map that has something before it.
+	for (i = MAX_CLIENTS; i < level.num_entities; i++)
+	{
+		choice_t choice;
+
+		if (!g_entities[i].inuse || g_entities[i].s.eType != ET_MG42_BARREL || carries(ent))
+		{
+			continue;
+		}
+		Com_Memset(&choice, 0, sizeof(choice));
+		choice.kind  = DO_MAN;
+		choice.exact = qtrue;
+		choice.ent   = choice.target = i;
+		choice.value = Mount_Value(bot, ent, i, choice.at, choice.watch, level.time);
+		if (bot->task.kind == DO_MAN && bot->task.ent == i)
+		{
+			choice.value *= KEEP;
+		}
+		if (choice.value > 0 && !others(ent, DO_MAN, i))
+		{
+			put(choices, count, most, &choice);
+		}
 	}
 	// A mine, when the charge for it is there. The one it has in mind stays the same.
 	if (Mine_Wanted(bot, ent) || (bot->task.kind == DO_MINE && Mine_Holds(bot, ent)))
@@ -434,6 +458,8 @@ qboolean Task_Holds(const bot_t *bot, const gentity_t *ent)
 		return bot->enemy == task->ent ? qtrue : qfalse;
 	case DO_MINE:
 		return Mine_Holds(bot, ent);
+	case DO_MAN:
+		return Mount_Holds(bot, ent);
 	case DO_ESCORT:
 		return g_entities[task->ent].inuse && g_entities[task->ent].health > 0
 		       && (carries(&g_entities[task->ent]) || Call_Of(task->ent, level.time) == CALL_FOLLOW || Call_Of(task->ent, level.time) == CALL_ENGINEER || leads(&g_entities[task->ent], ent)) ? qtrue : qfalse;
@@ -595,8 +621,8 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 		}
 		else
 		{
-			VectorCopy(bestAt, task->watch);
-			task->watch[2] += 24;
+			VectorCopy(choice->kind == DO_MAN ? choice->watch : bestAt, task->watch);
+			task->watch[2] += choice->kind == DO_MAN ? 0 : 24;
 		}
 		task->until = now + (task->kind == DO_GUARD || task->kind == DO_COVER ? STAY : 4000) + rand() % 2000;
 		return qtrue;

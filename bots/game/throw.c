@@ -233,6 +233,11 @@ static qboolean findMark(const bot_t *bot, const gentity_t *ent, qboolean rifle,
 	return qfalse;
 }
 
+qboolean Throw_Spares(const gentity_t *ent, const vec3_t at, float radius)
+{
+	return spares(ent, at, radius);
+}
+
 qboolean Throw_OpenAbove(const vec3_t at)
 {
 	vec3_t  from, up;

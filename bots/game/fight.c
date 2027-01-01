@@ -253,22 +253,28 @@ static void aim(bot_t *bot, const gentity_t *ent, const vec3_t eyes, usercmd_t *
 		return;
 	}
 	off  = Look_Off(&bot->look, eyes, at);
-	wide = RAD2DEG(atan2(18, distance)) + 0.4f + 2.5f * (1 - skill->care);
-	wide += GetWeaponTableData(ent->client->ps.weapon)->type & WEAPON_TYPE_BEAM ? 6 : 0;
+	wide = RAD2DEG(atan2(18, distance)) + 0.8f + 2.2f * (1 - skill->care);
+	wide *= ent->client->buttons & BUTTON_ATTACK ? 1.5f : 1; // goes on with what it has begun
+	wide += GetWeaponTableData(ent->client->ps.weapon)->type & WEAPON_TYPE_BEAM ? 6 : Mount_Mans(ent) ? 1.5f : 0;
 	if (off > wide || !mayFire(bot, ent, other, eyes, distance))
 	{
+		return;
+	}
+	if (Mount_Mans(ent))
+	{
+		cmd->buttons |= BUTTON_ATTACK; // as long as it stays cool: mount.c
 		return;
 	}
 	if (now >= bot->burstUntil)
 	{
 		// Short bursts at a distance: the spread grows with every shot.
-		if (bot->burstUntil && distance > 500 && now - bot->burstUntil < 200)
+		if (bot->burstUntil && distance > 900 && now - bot->burstUntil < 200)
 		{
-			bot->pauseUntil = now + 150 + (int)(250 * random() * MIN(1, distance / 1500));
+			bot->pauseUntil = now + 100 + (int)(200 * random() * MIN(1, distance / 2000));
 			bot->burstUntil = 0;
 			return;
 		}
-		bot->burstUntil = now + (distance > 1200 ? 250 : distance > 500 ? 500 : 1500) + rand() % 200;
+		bot->burstUntil = now + (distance > 1800 ? 300 : distance > 900 ? 600 : 1500) + rand() % 200;
 	}
 	single = GetWeaponTableData(ent->client->ps.weapon)->firingMode & SINGLE_SHOT ? qtrue : qfalse;
 	if (!single || !(ent->client->buttons & BUTTON_ATTACK))
@@ -370,7 +376,14 @@ qboolean Fight_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 
 	chooseEnemy(bot, ent, now);
 	drift(&bot->look, (level.time - level.previousTime) / 1000.f);
-	See_Eyes(ent, eyes);
+	if (Mount_Mans(ent))
+	{
+		Mount_Muzzle(ent, eyes);
+	}
+	else
+	{
+		See_Eyes(ent, eyes);
+	}
 	fighting = bot->enemy >= 0 && now - bot->sight[bot->enemy].seenTime < LOST ? qtrue : qfalse;
 	if (bot->enemy >= 0 && !bot->sight[bot->enemy].sees && now - bot->sight[bot->enemy].seenTime > 250)
 	{

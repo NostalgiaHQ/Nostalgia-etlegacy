@@ -423,6 +423,18 @@ qboolean Act_Presses(const bot_t *bot, const gentity_t *ent)
 	const task_t *task = &bot->task;
 	int          i;
 
+	if (task->kind == DO_REVIVE)
+	{
+		const gentity_t *mate = &g_entities[task->ent];
+
+		// A comrade on his feet again is worth more than the shots fired meanwhile, unless the enemy stands right there.
+		return mate->client && mate->client->ps.pm_type == PM_DEAD && Distance(mate->r.currentOrigin, ent->client->ps.origin) < 90
+		       && (bot->enemy < 0 || !bot->sight[bot->enemy].sees || Distance(bot->sight[bot->enemy].at, ent->client->ps.origin) > PRESSED) ? qtrue : qfalse;
+	}
+	if (task->kind == DO_MAN)
+	{
+		return !bot->walk.going && !Mount_Mans(ent) && (bot->enemy < 0 || !bot->sight[bot->enemy].sees || Distance(bot->sight[bot->enemy].at, ent->client->ps.origin) > PRESSED) ? qtrue : qfalse;
+	}
 	if (bot->walk.going || (task->kind != DO_BLOW && task->kind != DO_DEFUSE && task->kind != DO_BUILD && task->kind != DO_PRESS))
 	{
 		return qfalse;
@@ -512,6 +524,10 @@ qboolean Act_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 		return press(bot, ent, cmd, now);
 	case DO_REVIVE:
 		return revive(bot, ent, cmd);
+	case DO_MAN:
+		closeIn(bot, ent, bot->task.at, 14, cmd);
+		Mount_Take(bot, ent, cmd, now);
+		return qtrue;
 	case DO_HEAL:
 		return give(bot, ent, WP_MEDKIT, cmd);
 	case DO_SUPPLY:

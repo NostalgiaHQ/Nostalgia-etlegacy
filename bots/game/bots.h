@@ -131,6 +131,7 @@ typedef enum
 	DO_HUNT,    ///< go and look where an enemy was last seen or heard
 	DO_MINE,    ///< lay a mine on the enemy's way
 	DO_ESCORT,  ///< stay with someone: he carries the prize, or asked for it
+	DO_MAN,     ///< take a machine gun that stands on the map
 	DO_KINDS
 } doing_t;
 
@@ -189,6 +190,14 @@ typedef struct
 	int tubeTime, tubeNext; ///< when the mortar last had something to fire at; when it guesses anew how far off to aim
 } heavy_t;
 
+/// Shells it is about to call for.
+typedef struct
+{
+	int since;       ///< 0 for none
+	int nextTime;
+	vec3_t at;       ///< the ground there
+} spot_t;
+
 typedef struct
 {
 	qboolean ours;
@@ -215,6 +224,8 @@ typedef struct
 
 	toss_t toss;
 	heavy_t heavy;
+	spot_t spot;
+	int mountTime;                     ///< it does not take a machine gun of the map before
 	task_t task;
 	int thinkTime;                     ///< when it next asks itself what to do
 	int goalSerial;                    ///< the goal it knows; it gets a new one when the setting changes
@@ -299,6 +310,24 @@ gentity_t *Satchel_Of(const gentity_t *ent);
 qboolean Satchel_Fits(const gentity_t *ent, const objective_t *aim);
 /// Sets it off when it is time. Returns qtrue while the wire is in its hands.
 qboolean Satchel_Think(const bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
+/// Calls for shells through the binoculars. Returns qtrue while it has them up, and must not walk.
+qboolean Spot_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now);
+
+/// It is behind a machine gun of the map.
+qboolean Mount_Mans(const gentity_t *ent);
+/// Where that one's rounds come from.
+void Mount_Muzzle(const gentity_t *ent, vec3_t out);
+/// What it is worth to man this one, 0 when it can't or nothing is before it; where to stand for it and where to look.
+float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand, vec3_t watch, int now);
+/// The one of its task can still be had.
+qboolean Mount_Holds(const bot_t *bot, const gentity_t *ent);
+/// Takes hold of it, once there.
+void Mount_Take(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
+/// Lets it cool, watches, and leaves it when it is time. Returns qtrue while it is behind one.
+qboolean Mount_Think(bot_t *bot, const gentity_t *ent, qboolean fighting, usercmd_t *cmd, int now);
+
+/// Nobody of its own side is there, or will be in a moment.
+qboolean Throw_Spares(const gentity_t *ent, const vec3_t at, float radius);
 /// Nothing but sky above: bombs and shells reach it.
 qboolean Throw_OpenAbove(const vec3_t at);
 /// Tells how many came to be thrown, and why not the others.
