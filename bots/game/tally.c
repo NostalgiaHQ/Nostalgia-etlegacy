@@ -21,6 +21,7 @@
 static struct
 {
 	int alive, still, pushes, crouched, prone, together; // ms
+	int held; // ms after a start in which the game lets it neither shoot nor jump
 	int pushSince;
 	float way;
 	vec3_t at;
@@ -189,6 +190,7 @@ static void count(int num, int passed, int now)
 		return;
 	}
 	tallies[num].alive += passed;
+	tallies[num].held  += ps->pm_flags & PMF_RESPAWNED ? passed : 0;
 	countChances(num, now);
 	if (moved < 100)
 	{
@@ -275,6 +277,7 @@ static void tell(int now)
 		{
 			G_Printf("tally: %d %s class %d level %d alive %d still %d pushes %d crouched %d prone %d together %d way %.0f\n", num, who->sess.sessionTeam == TEAM_AXIS ? "axis" : "allies", who->sess.playerType,
 			         bots[num].ours ? bots[num].level : 0, tallies[num].alive, tallies[num].still, tallies[num].pushes, tallies[num].crouched, tallies[num].prone, tallies[num].together, tallies[num].way);
+			G_Printf("tally: %d held for %d ms of %d\n", num, tallies[num].held, tallies[num].alive);
 			tellShots(num, who);
 		}
 	}

@@ -573,6 +573,14 @@ static void think(int num, int now)
 	{
 		cmd.angles[i] = ANGLE2SHORT(view[i]) - ent->client->ps.delta_angles[i];
 	}
+	if (ent->client->ps.pm_flags & PMF_RESPAWNED)
+	{
+		// The game lets nobody shoot, jump or change weapons after a start before he asks for the weapon he holds, hands off
+		// the trigger. Whoever asks for another one at once would stay like that for good.
+		cmd.weapon    = ent->client->ps.weapon;
+		cmd.buttons  &= ~BUTTON_ATTACK;
+		cmd.wbuttons &= ~WBUTTON_RELOAD;
+	}
 	trap_BotUserCommand(num, &cmd);
 }
 
