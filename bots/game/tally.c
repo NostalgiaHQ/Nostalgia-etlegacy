@@ -15,6 +15,8 @@
 #define SLOW     20.f  // units a second: stands
 #define HANGS    1500  // ms of pushing on without getting anywhere, for the place to be told
 #define TOGETHER 500.f // this near to a comrade is not alone
+#define IN_RANGE 1500.f // an enemy this near is one to shoot at
+#define LOOKS    100   // ms between two looks for one
 
 static struct
 {
@@ -24,6 +26,15 @@ static struct
 	vec3_t at;
 } tallies[MAX_CLIENTS];
 
+/// An enemy in plain view and not far away: what someone makes of it.
+static struct
+{
+	int nextLook, since;          // since when there is one
+	qboolean shot;                // has fired at all since then
+	int inView, before, shooting; // ms with one in view, of these with one in front of the eyes, and of these with the trigger pulled
+	int chances, answers, delay;  // how often one came into view, how often that led to a shot, and after how many ms in sum
+} chances[MAX_CLIENTS];
+
 static vmCvar_t botsTally;
 static int      lastTime;
 static qboolean ended;
@@ -32,6 +43,7 @@ void Tally_Init(void)
 {
 	trap_Cvar_Register(&botsTally, "bots_tally", "0", 0);
 	Com_Memset(tallies, 0, sizeof(tallies));
+	Com_Memset(chances, 0, sizeof(chances));
 	lastTime = 0;
 	ended    = qfalse;
 }
@@ -64,6 +76,82 @@ static void movesOn(int num, int now)
 	tallies[num].pushSince = 0;
 }
 
+/// The nearest to the middle of the view among the enemies in plain sight, in degrees; -1 when there is none.
+static float enemyInView(const gentity_t *ent)
+{
+	vec3_t eyes, forward, way;
+	float  best = -1;
+	int    i;
+
+	See_Eyes(ent, eyes);
+	AngleVectors(ent->client->ps.viewangles, forward, NULL, NULL);
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const gentity_t *other = &g_entities[level.sortedClients[i]];
+		trace_t         tr;
+		vec3_t          chest;
+		float           off;
+
+		if (other->health <= 0 || other->client->ps.pm_type != PM_NORMAL || (other->client->ps.pm_flags & PMF_LIMBO) || other->client->ps.powerups[PW_OPS_DISGUISED]
+		    || other->client->sess.sessionTeam == TEAM_SPECTATOR || other->client->sess.sessionTeam == ent->client->sess.sessionTeam)
+		{
+			continue;
+		}
+		VectorCopy(other->client->ps.origin, chest);
+		chest[2] += other->client->ps.viewheight - 12;
+		VectorSubtract(chest, eyes, way);
+		if (VectorNormalize(way) > IN_RANGE)
+		{
+			continue;
+		}
+		off = RAD2DEG(acos(Com_Clamp(-1, 1, DotProduct(way, forward))));
+		if (best >= 0 && off >= best)
+		{
+			continue;
+		}
+		trap_Trace(&tr, eyes, NULL, NULL, chest, ent->s.number, CONTENTS_SOLID);
+		if (tr.fraction == 1.f || tr.entityNum == other->s.number)
+		{
+			best = off;
+		}
+	}
+	return best;
+}
+
+static void countChances(int num, int now)
+{
+	const gentity_t *ent = &g_entities[num];
+	const qboolean  pulls = ent->client->pers.cmd.buttons & BUTTON_ATTACK ? qtrue : qfalse;
+	float           off;
+
+	if (now < chances[num].nextLook)
+	{
+		return;
+	}
+	chances[num].nextLook = now + LOOKS;
+	off                   = enemyInView(ent);
+	if (off < 0)
+	{
+		chances[num].since = 0;
+		return;
+	}
+	if (!chances[num].since)
+	{
+		chances[num].since = now;
+		chances[num].shot  = qfalse;
+		chances[num].chances++;
+	}
+	chances[num].inView   += LOOKS;
+	chances[num].before   += off < 45 ? LOOKS : 0;
+	chances[num].shooting += off < 45 && pulls ? LOOKS : 0;
+	if (pulls && off < 20 && !chances[num].shot)
+	{
+		chances[num].shot = qtrue;
+		chances[num].answers++;
+		chances[num].delay += now - chances[num].since;
+	}
+}
+
 static void count(int num, int passed, int now)
 {
 	const gentity_t     *ent = &g_entities[num];
@@ -82,6 +170,7 @@ static void count(int num, int passed, int now)
 		return;
 	}
 	tallies[num].alive += passed;
+	countChances(num, now);
 	if (moved < 100)
 	{
 		tallies[num].way += moved; // not a start or a teleport
@@ -105,6 +194,53 @@ static void count(int num, int passed, int now)
 	}
 }
 
+/// The guns in the hand, without what is thrown or laid.
+static qboolean isGun(int stat)
+{
+	switch (stat)
+	{
+	case WS_LUGER:
+	case WS_COLT:
+	case WS_MP40:
+	case WS_THOMPSON:
+	case WS_STEN:
+	case WS_FG42:
+	case WS_MG42:
+	case WS_BROWNING:
+	case WS_CARBINE:
+	case WS_KAR98:
+	case WS_GARAND:
+	case WS_K43:
+	case WS_MP34:
+		return qtrue;
+	default:
+		return qfalse;
+	}
+}
+
+/// What the game itself counted of someone's shots.
+static void tellShots(int num, const gclient_t *who)
+{
+	int i, shots = 0, hits = 0, heads = 0, smg[2] = { 0, 0 };
+
+	for (i = 0; i < WS_MAX; i++)
+	{
+		if (isGun(i))
+		{
+			shots += who->sess.aWeaponStats[i].atts;
+			hits  += who->sess.aWeaponStats[i].hits;
+			heads += who->sess.aWeaponStats[i].headshots;
+			if (i == WS_MP40 || i == WS_THOMPSON || i == WS_STEN)
+			{
+				smg[0] += who->sess.aWeaponStats[i].atts;
+				smg[1] += who->sess.aWeaponStats[i].hits;
+			}
+		}
+	}
+	G_Printf("tally: %d fired %d hit %d heads %d gave %d took %d\n", num, shots, hits, heads, who->sess.damage_given, who->sess.damage_received);
+	G_Printf("tally: %d smg %d hit %d view %d front %d shooting %d chances %d answers %d delay %d\n", num, smg[0], smg[1], chances[num].inView, chances[num].before, chances[num].shooting, chances[num].chances, chances[num].answers, chances[num].delay);
+}
+
 static void tell(int now)
 {
 	char cs[MAX_STRING_CHARS];
@@ -120,6 +256,7 @@ static void tell(int now)
 		{
 			G_Printf("tally: %d %s class %d level %d alive %d still %d pushes %d crouched %d prone %d together %d way %.0f\n", num, who->sess.sessionTeam == TEAM_AXIS ? "axis" : "allies", who->sess.playerType,
 			         bots[num].ours ? bots[num].level : 0, tallies[num].alive, tallies[num].still, tallies[num].pushes, tallies[num].crouched, tallies[num].prone, tallies[num].together, tallies[num].way);
+			tellShots(num, who);
 		}
 	}
 	Throw_Report();
