@@ -152,6 +152,24 @@ static void countChances(int num, int now)
 	}
 }
 
+/// Somebody fell: from how far, to whom, and whether a bot of ours had seen that one in the last second.
+static void countFall(int num, int now)
+{
+	static qboolean fallen[MAX_CLIENTS];
+	const gentity_t *ent  = &g_entities[num];
+	const int       by    = ent->client->lasthurt_client;
+	const qboolean  down  = ent->health <= 0 ? qtrue : qfalse;
+
+	if (down && !fallen[num] && by >= 0 && by < MAX_CLIENTS && by != num && g_entities[by].client)
+	{
+		const float *from = g_entities[by].client->ps.origin;
+
+		G_Printf("tally: %d fell to %d from %.0f away at %.0f %.0f %.0f, mounted %d, known %d, weapon %d\n", num, by, Distance(from, ent->client->ps.origin), from[0], from[1], from[2], Mount_Mans(&g_entities[by]),
+		         bots[num].ours && bots[num].sight[by].seenTime && now - bots[num].sight[by].seenTime < 1000, ent->client->lasthurt_mod);
+	}
+	fallen[num] = down;
+}
+
 static void count(int num, int passed, int now)
 {
 	const gentity_t     *ent = &g_entities[num];
@@ -159,6 +177,7 @@ static void count(int num, int passed, int now)
 	const usercmd_t     *cmd = &ent->client->pers.cmd;
 	const float         speed = VectorLength(ps->velocity), moved = Distance(ps->origin, tallies[num].at);
 
+	countFall(num, now);
 	if (speed > SLOW || (!cmd->forwardmove && !cmd->rightmove) || ps->pm_type != PM_NORMAL)
 	{
 		movesOn(num, now);
@@ -260,6 +279,7 @@ static void tell(int now)
 		}
 	}
 	Throw_Report();
+	Fight_Report();
 	G_Printf("tally: over after %d s, winner %s\n", (now - level.startTime) / 1000, Info_ValueForKey(cs, "w"));
 }
 

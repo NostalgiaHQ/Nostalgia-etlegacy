@@ -294,6 +294,10 @@ static void findSpots(objective_t *aim, int now)
 		{
 			continue;
 		}
+		if (i < 45 && Mount_Commands(aim->team, place, NULL))
+		{
+			continue; // rather where the thing itself hides one
+		}
 		for (k = 0; k < aim->spotCount && Distance(aim->spots[k], place) > 36; k++)
 		{
 		}

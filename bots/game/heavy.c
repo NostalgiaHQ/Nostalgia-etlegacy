@@ -63,7 +63,7 @@ static qboolean rocketAt(const bot_t *bot, const gentity_t *ent, int num, int wa
 	vec3_t        eyes;
 	trace_t       tr;
 
-	if (away < ROCKET_NEAR || away > ROCKET_FAR)
+	if (away < ROCKET_NEAR || away > (Mount_Mans(&g_entities[num]) ? ROCKET_FAR * 1.7f : ROCKET_FAR)) // that one won't run away from it
 	{
 		return qfalse;
 	}

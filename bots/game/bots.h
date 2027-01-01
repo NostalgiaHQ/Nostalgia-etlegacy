@@ -89,6 +89,7 @@ typedef struct
 	float notice;   ///< 0 to 1: at 1 it has become aware of them
 	qboolean sees;  ///< now
 	qboolean head;  ///< and the head in particular
+	qboolean chest; ///< and the chest
 	int seenTime;   ///< when it last saw or heard them, 0 for never
 	int heardTime;  ///< when it last heard them, or of them
 	int calledTime; ///< when it last told the others
@@ -214,6 +215,7 @@ typedef struct
 	int aimTime;                       ///< since when it sees that one without a break
 	qboolean forHead;
 	int burstUntil, pauseUntil;
+	int holds;                         ///< why it does not fire at the one it sees, for the report: see fight.c
 	int dodgeUntil;
 	float dodgeSide;                   ///< -1 or 1
 	int lastHealth;
@@ -264,6 +266,8 @@ qboolean Walk_Think(bot_t *bot, gentity_t *ent, qboolean fighting, usercmd_t *cm
 
 /// Finds the mines each side knows of. Once for all bots; it does little most of the time.
 void Shun_Update(int now);
+/// Shells are coming down here: the first has shown everybody where.
+qboolean Shun_Shelled(const vec3_t at, vec3_t middle);
 /// Another match.
 void Shun_Reset(void);
 /// This one has just died: where many do, the others stop going.
@@ -278,6 +282,8 @@ void Shun_Guard(const gentity_t *ent, const walk_t *w, float yaw, usercmd_t *cmd
 void See_Eyes(const gentity_t *ent, vec3_t out);
 /// Takes note of who shoots and who runs. Once for all bots, each frame.
 void See_Listen(int now);
+/// An enemy this one saw a moment ago, and who is far away, has a clear line to this place (feet).
+qboolean See_Exposed(const bot_t *bot, const gentity_t *ent, const vec3_t at, int now);
 /// Looks and listens for enemies.
 void See_Think(bot_t *bot, const gentity_t *ent, int now);
 
@@ -285,11 +291,17 @@ void See_Think(bot_t *bot, const gentity_t *ent, int now);
 void Look_At(look_t *look, const vec3_t from, const vec3_t at, float haste);
 void Look_Turn(look_t *look, const skill_t *skill, float seconds);
 float Look_Off(const look_t *look, const vec3_t from, const vec3_t at);
+/// How far the head still is from where it wants to look, in degrees: that is all one knows of one's own aim.
+float Look_Behind(const look_t *look);
 
 /// Picks an enemy, aims, fires, and picks a weapon. Returns qtrue while it fights.
 qboolean Fight_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now);
 /// Changes the direction it walks in, to be harder to hit. @p dir is of length 1, or 0 when it stands.
 void Fight_Dodge(bot_t *bot, const gentity_t *ent, vec3_t dir, int now);
+/// Counts what it makes of an enemy in sight, for the report.
+void Fight_Count(const bot_t *bot, const gentity_t *ent, const usercmd_t *cmd, qboolean presses, int busy);
+/// Tells those sums.
+void Fight_Report(void);
 /// The best weapon it has for a distance.
 weapon_t Fight_Weapon(const gentity_t *ent, float distance);
 /// What to have in hand on the way: the heavy weapons slow one down, and nobody gets over a wall with one.
@@ -317,6 +329,8 @@ qboolean Spot_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now);
 qboolean Mount_Mans(const gentity_t *ent);
 /// Where that one's rounds come from.
 void Mount_Muzzle(const gentity_t *ent, vec3_t out);
+/// A machine gun of the map, with one of the other side behind it, commands this place (feet). @p muzzle may be NULL.
+qboolean Mount_Commands(team_t team, const vec3_t at, vec3_t muzzle);
 /// What it is worth to man this one, 0 when it can't or nothing is before it; where to stand for it and where to look.
 float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand, vec3_t watch, int now);
 /// The one of its task can still be had.

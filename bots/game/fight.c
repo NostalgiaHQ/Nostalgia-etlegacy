@@ -13,14 +13,70 @@
  * large it is, and how fast it shrinks, is its skill. The shots themselves spread by the game's own rules.
  */
 #include "bots.h"
+#ifdef FEATURE_SERVERMDX
+#include "../../src/game/g_mdx.h"
+#endif
 
 #define LOST        1500  // still on guard for this long after losing sight (ms)
 #define WARY        1400.f // looks round for someone it hears nearer than this
 #define UNSTEADY    0.35f // how slowly the hand drifts, in seconds
 #define FLAME_FAR   460.f // the flames reach a little farther
 #define LOOK_ROUND  900   // ms, after hearing them
+#define SHORT_ARMS  1900.f // further than this nobody is a danger at once
+#define HEAD_FAR    800.f // further than this it aims for the chest: who misses a head there hits nothing
+#define FINE        700.f
 #define SWITCH      1.35f // another enemy has to matter this much more to change over
+
+/// What keeps one from firing at the enemy it sees.
+enum { FIRES, PRESSES, RELOADS, CHANGES, PAUSES, OFF_MARK, IN_THE_WAY, IS_BUSY, HOLDS = IS_BUSY + 6 };
+static int held[SKILLS][HOLDS]; // ms, by level
+
 #define SINGLE_SHOT (WEAPON_FIRING_MODE_SEMI_AUTOMATIC | WEAPON_FIRING_MODE_MANUAL)
+
+void Fight_Count(const bot_t *bot, const gentity_t *ent, const usercmd_t *cmd, qboolean presses, int busy)
+{
+	const int state = ent->client->ps.weaponstate;
+	int       why   = bot->holds;
+
+	if (bot->enemy < 0 || !bot->sight[bot->enemy].sees)
+	{
+		return;
+	}
+	if (presses || (busy && (busy == 4 || !(cmd->buttons & BUTTON_ATTACK))))
+	{
+		why = presses ? PRESSES : IS_BUSY + busy - 1;
+	}
+	else if (state == WEAPON_RELOADING || state == WEAPON_RAISING || state == WEAPON_DROPPING || state == WEAPON_RAISING_TORELOAD || state == WEAPON_DROPPING_TORELOAD)
+	{
+		why = state == WEAPON_RAISING || state == WEAPON_DROPPING ? CHANGES : RELOADS;
+	}
+	else if (cmd->buttons & BUTTON_ATTACK)
+	{
+		why = FIRES;
+	}
+	held[MAX(1, MIN(SKILLS, bot->level)) - 1][why] += level.time - level.previousTime;
+}
+
+void Fight_Report(void)
+{
+	static const char *const names[HOLDS] = { "fires", "has its hands full", "reloads", "changes weapon", "pauses", "off the mark", "something in the way", "with the binoculars", "with a heavy weapon", "with a satchel", "with a grenade", "at a machine gun", "flees" };
+	int                      i, k;
+
+	for (i = 0; i < SKILLS; i++)
+	{
+		int sum = 0;
+
+		for (k = 0; k < HOLDS; k++)
+		{
+			sum += held[i][k];
+		}
+		for (k = 0; k < HOLDS && sum; k++)
+		{
+			G_Printf("bots: level %d with an enemy in sight: %s %.1f %%\n", i + 1, names[k], 100.f * held[i][k] / sum);
+		}
+	}
+	Com_Memset(held, 0, sizeof(held));
+}
 
 int Fight_Clip(const gentity_t *ent, weapon_t weapon)
 {
@@ -124,6 +180,10 @@ static float threat(const bot_t *bot, const gentity_t *ent, int num, int now)
 	{
 		value *= 1.2f;
 	}
+	if (Mount_Mans(other))
+	{
+		value *= 1.8f; // stands still, and does the most harm
+	}
 	if ((bot->task.kind == DO_COVER || bot->task.kind == DO_GUARD) && (other->client->ps.weapon == WP_PLIERS || other->client->ps.weapon == WP_DYNAMITE) && Act_Within(other, bot->task.mins, bot->task.maxs))
 	{
 		value *= 2.5f; // has his hands on what this one is there for
@@ -223,39 +283,75 @@ static void drift(look_t *look, float seconds)
 	}
 }
 
+/// The middle of somebody's head, as everyone sees it: it leans and bobs with the way they move.
+static void headOf(gentity_t *other, vec3_t out)
+{
+	vec3_t forward, right;
+
+#ifdef FEATURE_SERVERMDX
+	if (g_realHead.integer & 1)
+	{
+		grefEntity_t body;
+
+		mdx_gentity_to_grefEntity(other, &body, level.time);
+		mdx_head_position(other, &body, out);
+		return;
+	}
+#endif
+	AngleVectors(other->client->ps.viewangles, forward, right, NULL);
+	VectorMA(other->client->ps.origin, 5, forward, out);
+	VectorMA(out, 5, right, out);
+	out[2] = other->client->ps.origin[2] + 22 + (other->client->ps.pm_flags & PMF_DUCKED ? (other->client->ps.crouchViewHeight - 12) / 2 : other->client->ps.viewheight / 2);
+}
+
 static void aim(bot_t *bot, const gentity_t *ent, const vec3_t eyes, usercmd_t *cmd, int now)
 {
 	const skill_t *skill = Skill_Get(bot->level);
 	const sight_t *sight = &bot->sight[bot->enemy];
 	gentity_t     *other = &g_entities[bot->enemy];
 	const float   since  = (now - bot->aimTime) / 1000.f;
+	const float   far    = Distance(eyes, other->client->ps.origin);
 	vec3_t        at, way, across;
-	float         distance, error, sideways, off, wide;
+	float         distance, error, rest, sideways, off, wide;
 	qboolean      single;
 
 	// Where that one must be by now, going by the last look.
 	VectorMA(sight->at, MIN(0.4f, (now - sight->seenTime) / 1000.f), sight->speed, at);
-	at[2]   += other->client->ps.viewheight + (bot->forHead && sight->head ? 2 : other->client->ps.eFlags & EF_PRONE ? -4 : -20);
+	if (sight->sees && sight->head && ((bot->forHead && far < HEAD_FAR) || !sight->chest || other->client->ps.eFlags & EF_PRONE))
+	{
+		vec3_t head;
+
+		headOf(other, head);
+		VectorSubtract(head, other->client->ps.origin, head);
+		VectorAdd(at, head, at);
+	}
+	else
+	{
+		at[2] += other->client->ps.viewheight + (other->client->ps.eFlags & EF_PRONE ? -4 : -20);
+	}
 	VectorSubtract(at, eyes, way);
 	distance = VectorNormalize(way);
 
 	// Someone who runs across is harder to follow than one who comes nearer.
 	VectorMA(sight->speed, -DotProduct(sight->speed, way), way, across);
 	sideways = RAD2DEG(VectorLength(across) / MAX(distance, 100));
-	error    = skill->rest + (skill->error - skill->rest) * (float)exp(-skill->settle * since) + sideways * 0.05f * skill->rest;
-	error   *= 1 + 0.5f * MIN(1, VectorLength(ent->client->ps.velocity) / 250) + (ent->client->ps.groundEntityNum == ENTITYNUM_NONE ? 0.8f : 0);
+	rest     = skill->rest * (distance > FINE ? MAX(0.25f, FINE / distance) : 1); // the smaller the mark, the finer one aims
+	error    = rest + (skill->error - rest) * (float)exp(-skill->settle * since) + sideways * 0.05f * skill->rest;
+	error   *= 1 + 0.3f * MIN(1, VectorLength(ent->client->ps.velocity) / 250) + (ent->client->ps.groundEntityNum == ENTITYNUM_NONE ? 0.8f : 0);
 	Look_At(&bot->look, eyes, at, 1);
 	bot->look.wantYaw   += error * bot->look.noise[0];
 	bot->look.wantPitch += error * bot->look.noise[1] * 0.6f;
 
+	bot->holds = PAUSES;
 	if (now < bot->pauseUntil || !sight->sees)
 	{
 		return;
 	}
-	off  = Look_Off(&bot->look, eyes, at);
+	off  = Look_Behind(&bot->look); // it believes it is on the mark, wrong as that may be
 	wide = RAD2DEG(atan2(18, distance)) + 0.8f + 2.2f * (1 - skill->care);
 	wide *= ent->client->buttons & BUTTON_ATTACK ? 1.5f : 1; // goes on with what it has begun
 	wide += GetWeaponTableData(ent->client->ps.weapon)->type & WEAPON_TYPE_BEAM ? 6 : Mount_Mans(ent) ? 1.5f : 0;
+	bot->holds = off > wide ? OFF_MARK : IN_THE_WAY;
 	if (off > wide || !mayFire(bot, ent, other, eyes, distance))
 	{
 		return;
@@ -265,16 +361,17 @@ static void aim(bot_t *bot, const gentity_t *ent, const vec3_t eyes, usercmd_t *
 		cmd->buttons |= BUTTON_ATTACK; // as long as it stays cool: mount.c
 		return;
 	}
+	bot->holds = PAUSES;
 	if (now >= bot->burstUntil)
 	{
 		// Short bursts at a distance: the spread grows with every shot.
 		if (bot->burstUntil && distance > 900 && now - bot->burstUntil < 200)
 		{
-			bot->pauseUntil = now + 100 + (int)(200 * random() * MIN(1, distance / 2000));
+			bot->pauseUntil = now + 60 + (int)(90 * random());
 			bot->burstUntil = 0;
 			return;
 		}
-		bot->burstUntil = now + (distance > 1800 ? 300 : distance > 900 ? 600 : 1500) + rand() % 200;
+		bot->burstUntil = now + (distance > 900 ? 800 : 1500) + rand() % 200;
 	}
 	single = GetWeaponTableData(ent->client->ps.weapon)->firingMode & SINGLE_SHOT ? qtrue : qfalse;
 	if (!single || !(ent->client->buttons & BUTTON_ATTACK))
@@ -369,6 +466,18 @@ static qboolean pushesOn(const bot_t *bot, int now)
 	}
 }
 
+/// Came to do something with its hands.
+static qboolean hasWork(const bot_t *bot)
+{
+	return bot->task.kind == DO_BUILD || bot->task.kind == DO_BLOW || bot->task.kind == DO_DEFUSE || bot->task.kind == DO_PRESS || bot->task.kind == DO_REVIVE ? qtrue : qfalse;
+}
+
+/// So far away that getting the work done is worth more than firing back.
+static qboolean leavesIt(const bot_t *bot, const gentity_t *ent)
+{
+	return hasWork(bot) && Distance(ent->client->ps.origin, bot->sight[bot->enemy].at) > SHORT_ARMS ? qtrue : qfalse;
+}
+
 qboolean Fight_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 {
 	vec3_t   eyes;
@@ -389,6 +498,10 @@ qboolean Fight_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 	{
 		bot->aimTime = now; // has to find its aim again
 	}
+	if (fighting && leavesIt(bot, ent))
+	{
+		fighting = qfalse;
+	}
 	takeWeapon(bot, ent, fighting, cmd, now);
 	if (fighting)
 	{
@@ -398,7 +511,7 @@ qboolean Fight_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 			cmd->upmove = -127; // stands still for the shot: down, which steadies it and makes it a smaller mark
 		}
 	}
-	else if (now - bot->hurtTime < 1200)
+	else if (now - bot->hurtTime < 1200 && !hasWork(bot) && Distance(bot->hurtFrom, ent->client->ps.origin) < SHORT_ARMS)
 	{
 		vec3_t at;
 
@@ -485,7 +598,7 @@ void Fight_Dodge(bot_t *bot, const gentity_t *ent, vec3_t dir, int now)
 	vec3_t        feet, way, side, to;
 	float         distance;
 
-	if (bot->enemy < 0 || (!bot->sight[bot->enemy].sees && now >= bot->coverUntil))
+	if (bot->enemy < 0 || leavesIt(bot, ent) || (!bot->sight[bot->enemy].sees && now >= bot->coverUntil))
 	{
 		return;
 	}

@@ -261,7 +261,7 @@ static void chooseMain(team_t team, int now)
 /// Who goes for the main effort, and who holds. Hands, a medic and guns go together; nobody changes without need.
 static void handOutParts(team_t team)
 {
-	static const int order[] = { PC_ENGINEER, PC_MEDIC, PC_ENGINEER, PC_SOLDIER, PC_ENGINEER, PC_FIELDOPS, PC_MEDIC, PC_COVERTOPS, PC_SOLDIER, PC_FIELDOPS };
+	static const int order[] = { PC_ENGINEER, PC_MEDIC, PC_ENGINEER, PC_SOLDIER, PC_FIELDOPS, PC_COVERTOPS, PC_MEDIC, PC_ENGINEER, PC_SOLDIER, PC_FIELDOPS };
 	const mind_t     *mind   = mindOf(team);
 	const team_t     holds   = defender();
 	const float      share   = holds == TEAM_FREE ? ATTACKERS : holds == team ? DEFENDERS : ALL_OUT;

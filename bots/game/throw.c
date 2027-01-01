@@ -15,6 +15,7 @@
 #define THROW_FAR   900.f
 #define BLAST       260.f  // of a hand grenade, with some to spare
 #define DYNAMITE    430.f
+#define SHELLS      430.f
 #define SPARED      330.f  // no comrade may be this near to where it lands
 #define GRAVITY     800.f
 #define FLIGHT      0.08f  // seconds between two looks along the arc
@@ -24,6 +25,7 @@
 #define STRIKE_NEAR 520.f  // bombs fall along a line across the way it was thrown
 #define STRIKE_SPARES 520.f
 #define SMOKE_NEAR  300.f
+#define SMOKE_BEFORE 260.f // what it has to hide
 #define RIFLE_NEAR  420.f
 #define RIFLE_FAR   2200.f
 #define RIFLE_SPEED 2000.f
@@ -209,7 +211,7 @@ static qboolean findMark(const bot_t *bot, const gentity_t *ent, qboolean rifle,
 		const float   away   = Distance(sight->at, ent->client->ps.origin);
 		int           near   = 0;
 
-		if (!sight->seenTime || away < (rifle ? RIFLE_NEAR : THROW_NEAR) || away > (rifle ? RIFLE_FAR : THROW_FAR))
+		if (!sight->seenTime || away < (rifle ? RIFLE_NEAR : THROW_NEAR) || away > (rifle ? (Mount_Mans(&g_entities[i]) ? RIFLE_FAR * 1.8f : RIFLE_FAR) : THROW_FAR))
 		{
 			continue;
 		}
@@ -290,14 +292,31 @@ static qboolean findSmoke(const bot_t *bot, const gentity_t *ent, vec3_t out)
 	const int         enemy = ent->client->sess.sessionTeam == TEAM_AXIS ? 1 : 0;
 	float             away;
 	int               i, mates = 0;
+	vec3_t            muzzle, place, way;
 
-	if (!aim || !bot->attacks || (aim->kind != DO_BLOW && aim->kind != DO_TAKE && aim->kind != DO_BUILD) || aim->away[enemy] < 0)
+	if (!aim || !aim->spotCount || !bot->attacks)
 	{
 		return qfalse;
 	}
-	for (i = 0; i < 3; i++)
+	VectorCopy(aim->spots[0], place);
+	if (Mount_Commands(ent->client->sess.sessionTeam, place, muzzle))
 	{
-		out[i] = (aim->mins[i] + aim->maxs[i]) / 2 * 0.75f + aim->from[enemy][i] * 0.25f;
+		// Before the eyes of whoever is behind the machine gun.
+		VectorSubtract(muzzle, place, way);
+		way[2] = 0;
+		VectorNormalize(way);
+		VectorMA(place, SMOKE_BEFORE, way, out);
+	}
+	else if ((aim->kind != DO_BLOW && aim->kind != DO_TAKE && aim->kind != DO_BUILD) || aim->away[enemy] < 0)
+	{
+		return qfalse;
+	}
+	else
+	{
+		for (i = 0; i < 3; i++)
+		{
+			out[i] = (aim->mins[i] + aim->maxs[i]) / 2 * 0.75f + aim->from[enemy][i] * 0.25f;
+		}
 	}
 	out[2] = aim->spotCount ? aim->spots[0][2] : aim->mins[2]; // the box may begin far below the street
 	away   = Distance(out, ent->client->ps.origin);
@@ -533,7 +552,7 @@ qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 qboolean Throw_Flee(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 {
 	const skill_t *skill = Skill_Get(bot->level);
-	vec3_t        feet, best = { 0, 0, 0 };
+	vec3_t        feet, shells, best = { 0, 0, 0 };
 	const float   *from  = NULL;
 	float         most   = 0, reach = 0;
 	int           i;
@@ -579,12 +598,17 @@ qboolean Throw_Flee(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 			break;
 		}
 	}
+	VectorCopy(ent->client->ps.origin, feet);
+	feet[2] -= FEET;
+	if (!from && skill->care > 0.3f && Shun_Shelled(feet, shells))
+	{
+		from  = shells;
+		reach = SHELLS;
+	}
 	if (!from)
 	{
 		return qfalse;
 	}
-	VectorCopy(ent->client->ps.origin, feet);
-	feet[2] -= FEET;
 	for (i = 0; i < 8; i++)
 	{
 		vec3_t dir = { cos(i * M_PI / 4), sin(i * M_PI / 4), 0 }, to;

@@ -35,6 +35,13 @@ float Look_Off(const look_t *look, const vec3_t from, const vec3_t at)
 	return (float)sqrt(Square(yaw) + Square(pitch - look->pitch));
 }
 
+float Look_Behind(const look_t *look)
+{
+	const float yaw = AngleNormalize180(look->wantYaw - look->yaw) * cos(DEG2RAD(look->pitch));
+
+	return (float)sqrt(Square(yaw) + Square(look->wantPitch - look->pitch));
+}
+
 /// A hand has weight: it speeds up, slows down before the mark, and goes a little past it when it was in a hurry.
 void Look_Turn(look_t *look, const skill_t *skill, float seconds)
 {

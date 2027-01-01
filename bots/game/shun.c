@@ -26,14 +26,20 @@
 #define WARNED   3       // that many have to fall there first
 #define PRICE    250.f   // for each who fell, as a longer way
 #define PRICIEST 2500.f
+#define MINED    3       // a mine counts as this many: where one lies there are more
+#define SHELLED  430.f   // as far as they scatter and hurt
+#define BARRAGES 4
 
-static navShun_t known[2][MOST + PLACES];
+static navShun_t known[2][MOST + PLACES + BARRAGES];
 static navShun_t deadly[2][PLACES];
 static int       deadlyCount[2];
+static vec3_t    shelled[BARRAGES];
+static int       shelledCount;
 static struct
 {
 	vec3_t at;
 	int time;
+	int weight;
 } falls[2][FALLS];
 static int       nextFall[2], nextLook;
 static int       knownCount[2], nextTime;
@@ -52,6 +58,7 @@ void Shun_Fell(const gentity_t *ent, int now)
 	VectorCopy(ent->client->ps.origin, falls[side][i].at);
 	falls[side][i].at[2] -= FEET;
 	falls[side][i].time   = now;
+	falls[side][i].weight = ent->client->lasthurt_mod == MOD_LANDMINE ? MINED : 1;
 }
 
 /// The places where the most of a side fell lately.
@@ -71,7 +78,7 @@ static void findDeadly(int side, int now)
 
 			for (k = 0; k < FALLS && falls[side][i].time && !taken[i]; k++)
 			{
-				count += falls[side][k].time && !taken[k] && now - falls[side][k].time < RECENT && Distance(falls[side][k].at, falls[side][i].at) < PLACE ? 1 : 0;
+				count += falls[side][k].time && !taken[k] && now - falls[side][k].time < RECENT && Distance(falls[side][k].at, falls[side][i].at) < PLACE ? falls[side][k].weight : 0;
 			}
 			if (count > most)
 			{
@@ -93,6 +100,47 @@ static void findDeadly(int side, int now)
 	}
 }
 
+/// The game keeps the one who sends the shells in the sky above the mark, and counts them down. count2 is 1 until the first.
+static void findShells(void)
+{
+	int i;
+
+	for (i = MAX_CLIENTS, shelledCount = 0; i < level.num_entities && shelledCount < BARRAGES; i++)
+	{
+		const gentity_t *ent = &g_entities[i];
+		vec3_t          down;
+		trace_t         tr;
+
+		if (!ent->inuse || ent->s.weapon != WP_ARTY || ent->s.eType == ET_MISSILE || ent->s.pos.trType != TR_STATIONARY || ent->count2 || ent->count <= 0)
+		{
+			continue;
+		}
+		VectorCopy(ent->s.pos.trBase, down);
+		down[2] -= 16384;
+		trap_Trace(&tr, ent->s.pos.trBase, NULL, NULL, down, ent->s.number, MASK_MISSILESHOT);
+		VectorCopy(tr.endpos, shelled[shelledCount]);
+		shelledCount++;
+	}
+}
+
+qboolean Shun_Shelled(const vec3_t at, vec3_t middle)
+{
+	int i;
+
+	for (i = 0; i < shelledCount; i++)
+	{
+		if (Square(at[0] - shelled[i][0]) + Square(at[1] - shelled[i][1]) < Square(SHELLED) && fabs(at[2] - shelled[i][2]) < 300 && Throw_OpenAbove(at))
+		{
+			if (middle)
+			{
+				VectorCopy(shelled[i], middle);
+			}
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 void Shun_Update(int now)
 {
 	int i, side;
@@ -109,6 +157,7 @@ void Shun_Update(int now)
 		findDeadly(0, now);
 		findDeadly(1, now);
 	}
+	findShells();
 	for (i = MAX_CLIENTS; i < level.num_entities; i++)
 	{
 		const gentity_t *ent = &g_entities[i];
@@ -136,6 +185,7 @@ void Shun_Update(int now)
 const navShun_t *Shun_List(const gentity_t *ent, const walk_t *w, int now, int *count)
 {
 	const int side = ent->client->sess.sessionTeam == TEAM_ALLIES ? 1 : 0;
+	int       i;
 
 	*count = knownCount[side];
 	if (now < w->shunUntil)
@@ -146,6 +196,14 @@ const navShun_t *Shun_List(const gentity_t *ent, const walk_t *w, int now, int *
 	{
 		Com_Memcpy(&known[side][*count], deadly[side], sizeof(navShun_t) * deadlyCount[side]);
 		*count += deadlyCount[side];
+	}
+	for (i = 0; i < shelledCount; i++)
+	{
+		navShun_t *shun = &known[side][(*count)++];
+
+		VectorCopy(shelled[i], shun->at);
+		shun->radius = SHELLED;
+		shun->dear   = DEAR;
 	}
 	return known[side];
 }

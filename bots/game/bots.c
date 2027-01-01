@@ -395,7 +395,8 @@ static void think(int num, int now)
 	gentity_t *ent = &g_entities[num];
 	usercmd_t cmd;
 	vec3_t    view;
-	qboolean  fighting = qfalse, early = qfalse, busy = qfalse, waits, presses;
+	qboolean  fighting = qfalse, early = qfalse, waits, presses;
+	int       busy = 0; // with: 1 the binoculars, 2 a heavy weapon, 3 a satchel, 4 a grenade, 5 a machine gun of the map, 6 getting away
 	char      ignored[MAX_STRING_CHARS];
 	int       i;
 
@@ -445,10 +446,13 @@ static void think(int num, int now)
 		presses    = Act_Presses(bot, ent);
 		cmd.weapon = Fight_ToRun(bot, ent, now);
 		fighting   = !presses && Fight_Think(bot, ent, &cmd, now) ? qtrue : qfalse;
-		busy       = !presses && !botsPeace.integer && bot->task.kind != DO_REVIVE && !Mount_Mans(ent) && (Spot_Think(bot, ent, &cmd, now) || Heavy_Think(bot, ent, &cmd, now) || Satchel_Think(bot, ent, &cmd, now) || Throw_Think(bot, ent, &cmd, now)) ? qtrue : qfalse;
+		if (!presses && !botsPeace.integer && bot->task.kind != DO_REVIVE && !Mount_Mans(ent))
+		{
+			busy = Spot_Think(bot, ent, &cmd, now) ? 1 : Heavy_Think(bot, ent, &cmd, now) ? 2 : Satchel_Think(bot, ent, &cmd, now) ? 3 : Throw_Think(bot, ent, &cmd, now) ? 4 : 0;
+		}
 		if (Mount_Think(bot, ent, fighting, &cmd, now))
 		{
-			busy = qtrue;
+			busy = 5;
 		}
 		Look_Turn(&bot->look, skill, (level.time - level.previousTime) / 1000.f);
 		if (bot->goalSerial != goalSerial && botsGoal.string[0] && now >= bot->retryTime)
@@ -475,7 +479,7 @@ static void think(int num, int now)
 		}
 		if (!botsPeace.integer && Throw_Flee(bot, ent, &cmd, now))
 		{
-			busy = qtrue;
+			busy = 6;
 			if (Mount_Mans(ent) && !(ent->client->buttons & BUTTON_ACTIVATE))
 			{
 				cmd.buttons |= BUTTON_ACTIVATE; // lets go of the gun first
@@ -528,6 +532,7 @@ static void think(int num, int now)
 		{
 			Shun_Guard(ent, &bot->walk, bot->look.yaw, &cmd);
 		}
+		Fight_Count(bot, ent, &cmd, presses, busy);
 		if (botsReport.integer)
 		{
 			tellStill(bot, ent, &cmd, busy, waits, now);

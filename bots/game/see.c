@@ -18,6 +18,8 @@
 #define STEPS       550.f  // running feet
 #define CALLED      1500.f // how far a comrade's call carries
 #define CALL_AGAIN  2500   // ms before the same enemy is called out again
+#define WATCHED     8000   // ms: who was there then still is
+#define AFAR        1500.f // nobody gets at someone this far away in a moment
 #define CLOSE       160.f  // nearer than this one is felt, even behind the back
 
 static struct
@@ -110,6 +112,32 @@ static qboolean clear(const gentity_t *ent, const gentity_t *other, const vec3_t
 
 	trap_Trace(&tr, from, NULL, NULL, to, ent->s.number, CONTENTS_SOLID);
 	return (tr.fraction == 1.f || tr.entityNum == other->s.number) && !throughSmoke(from, to) ? qtrue : qfalse;
+}
+
+qboolean See_Exposed(const bot_t *bot, const gentity_t *ent, const vec3_t at, int now)
+{
+	const vec3_t body = { at[0], at[1], at[2] + 40 };
+	int          i;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		const sight_t *sight = &bot->sight[i];
+		vec3_t        eyes;
+		trace_t       tr;
+
+		if (!sight->seenTime || now - sight->seenTime > WATCHED || Distance(sight->at, at) < AFAR)
+		{
+			continue;
+		}
+		VectorCopy(sight->at, eyes);
+		eyes[2] += 36;
+		trap_Trace(&tr, eyes, NULL, NULL, body, i, CONTENTS_SOLID);
+		if ((tr.fraction == 1.f || tr.entityNum == ent->s.number) && !throughSmoke(eyes, body))
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
 }
 
 /// An enemy in the other side's uniform passes for a friend, unless it is seen to shoot or comes very close.
@@ -235,6 +263,7 @@ void See_Think(bot_t *bot, const gentity_t *ent, int now)
 					}
 					sight->sees     = qtrue;
 					sight->head     = head_;
+					sight->chest    = chest_;
 					sight->seenTime = now;
 					VectorCopy(other->client->ps.origin, sight->at);
 					VectorCopy(other->client->ps.velocity, sight->speed);

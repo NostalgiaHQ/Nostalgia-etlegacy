@@ -11,8 +11,9 @@
  */
 #include "bots.h"
 
-#define GUN_FAR     2600.f // it can hold what is this near
+#define GUN_FAR     4200.f // it can hold what is this near
 #define GUN_WALK    1500.f // nobody goes further for one
+#define GUN_WORTH   5000.f // but for one that commands what the other side is after
 #define GUN_CLOSE   180.f  // who comes this near has got past it
 #define FRESH       5000   // ms: an enemy seen then is a reason to go there
 #define IDLE        25000  // ms without anyone to fire at, then there is better to do
@@ -96,7 +97,7 @@ static qboolean covers(const gentity_t *gun, const vec3_t at)
 }
 
 /// The other side comes this way to something that matters: where to look, if the gun holds such a place.
-static qboolean watches(const gentity_t *gun, team_t team, vec3_t out)
+static qboolean watches(const gentity_t *gun, team_t team, qboolean onlyMain, vec3_t out)
 {
 	const int enemy = team == TEAM_AXIS ? 1 : 0;
 	int       i, k;
@@ -105,7 +106,7 @@ static qboolean watches(const gentity_t *gun, team_t team, vec3_t out)
 	{
 		vec3_t places[2];
 
-		if (aims[i].value < 50 || aims[i].away[enemy] < 0)
+		if (aims[i].value < 50 || aims[i].away[enemy] < 0 || (onlyMain && &aims[i] != Team_Main(team == TEAM_AXIS ? TEAM_ALLIES : TEAM_AXIS)))
 		{
 			continue;
 		}
@@ -126,6 +127,29 @@ static qboolean watches(const gentity_t *gun, team_t team, vec3_t out)
 	return qfalse;
 }
 
+qboolean Mount_Commands(team_t team, const vec3_t at, vec3_t muzzle)
+{
+	const vec3_t body = { at[0], at[1], at[2] + 44 };
+	int          i;
+
+	for (i = MAX_CLIENTS; i < level.num_entities; i++)
+	{
+		const gentity_t *gun = &g_entities[i];
+
+		if (!gun->inuse || gun->s.eType != ET_MG42_BARREL || !gun->active || gun->r.ownerNum >= MAX_CLIENTS || !g_entities[gun->r.ownerNum].client
+		    || g_entities[gun->r.ownerNum].client->sess.sessionTeam == team || !covers(gun, body))
+		{
+			continue;
+		}
+		if (muzzle)
+		{
+			muzzleOf(gun, muzzle);
+		}
+		return qtrue;
+	}
+	return qfalse;
+}
+
 /// Right behind it, where the game puts whoever takes it.
 static qboolean standBehind(const gentity_t *gun, vec3_t out)
 {
@@ -142,10 +166,18 @@ float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand,
 	const gentity_t *gun = &g_entities[num];
 	const skill_t   *skill = Skill_Get(bot->level);
 	const qboolean  mine = Mount_Mans(ent) && gun->r.ownerNum == ent->s.number ? qtrue : qfalse;
+	const team_t    team  = ent->client->sess.sessionTeam;
+	const float     away  = Distance(gun->r.currentOrigin, ent->client->ps.origin);
 	float           value = 0;
 	int             i, seen = 0;
+	qboolean        commands;
 
-	if (gun->s.eType != ET_MG42_BARREL || !isFree(gun, ent) || now < bot->mountTime || Distance(gun->r.currentOrigin, ent->client->ps.origin) > GUN_WALK)
+	if (gun->s.eType != ET_MG42_BARREL || !isFree(gun, ent) || now < bot->mountTime || away > GUN_WORTH)
+	{
+		return 0;
+	}
+	commands = !Team_MustAttack(team) && watches(gun, team, qtrue, watch) ? qtrue : qfalse;
+	if (away > GUN_WALK && (!commands || bot->enemy >= 0))
 	{
 		return 0;
 	}
@@ -163,9 +195,13 @@ float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand,
 	}
 	if (seen)
 	{
-		value = 105 + 25 * MIN(3, seen - 1);
+		value = 105 + 25 * MIN(3, seen - 1) + (commands ? 60 : 0);
 	}
-	else if (!bot->attacks && watches(gun, ent->client->sess.sessionTeam, watch))
+	else if (commands)
+	{
+		value = 170; // the best place to hold it from
+	}
+	else if (!bot->attacks && watches(gun, team, qfalse, watch))
 	{
 		value = 80;
 	}
@@ -217,11 +253,11 @@ qboolean Mount_Think(bot_t *bot, const gentity_t *ent, qboolean fighting, usercm
 	}
 	bot->walk.going = qfalse;
 	// Somebody it can't turn the gun to: one who got round it, or who shoots from the side.
-	if (bot->enemy >= 0 && bot->sight[bot->enemy].sees && !turnsTo(&g_entities[ent->client->ps.viewlocked_entNum], bot->sight[bot->enemy].at) && (now - bot->hurtTime < 1500 || Distance(bot->sight[bot->enemy].at, ent->client->ps.origin) < 500))
+	if (bot->enemy >= 0 && bot->sight[bot->enemy].sees && !turnsTo(&g_entities[ent->client->ps.viewlocked_entNum], bot->sight[bot->enemy].at) && Distance(bot->sight[bot->enemy].at, ent->client->ps.origin) < (now - bot->hurtTime < 1500 ? 1200 : 500))
 	{
 		leaves = "leaves, one is beside it";
 	}
-	if (ent->health < 45 && now - bot->hurtTime < 800)
+	if (ent->health < 30 && now - bot->hurtTime < 800 && (bot->enemy < 0 || !bot->sight[bot->enemy].sees)) // whoever it is, it can't fire back
 	{
 		leaves = "leaves, hurt";
 	}

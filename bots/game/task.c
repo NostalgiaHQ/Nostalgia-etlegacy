@@ -250,6 +250,10 @@ static void addNeeds(const bot_t *bot, const gentity_t *ent, choice_t *choices, 
 		{
 			choice.kind  = DO_REVIVE;
 			choice.value = (90 + 130 * skill->team) * (distance < 600 ? 1.3f : distance < 1200 ? 1 : 0.6f) * (mate->r.svFlags & SVF_BOT ? 1 : 1.3f);
+			if (Mount_Commands(teamOf(ent), choice.at, NULL) || Shun_Shelled(choice.at, NULL))
+			{
+				choice.value *= 0.25f; // both would only fall again
+			}
 			if (bot->task.kind == DO_REVIVE && bot->task.ent == num)
 			{
 				choice.value *= distance < 400 ? 2.5f : 1.5f; // half way there is no time for anybody's scratches
@@ -389,6 +393,7 @@ static qboolean lookout(const gentity_t *ent, const objective_t *aim, float near
 	const float ground = aim->spotCount ? aim->spots[0][2] : aim->mins[2];
 
 	const gentity_t *stick = ticking(ent, aim);
+	const float     wide   = aim->spotCount && Mount_Commands(teamOf(ent), aim->spots[0], NULL) ? furthest * 2 : furthest; // further back when a machine gun holds it
 
 	VectorAdd(aim->mins, aim->maxs, middle);
 	VectorScale(middle, 0.5f, middle);
@@ -400,12 +405,16 @@ static qboolean lookout(const gentity_t *ent, const objective_t *aim, float near
 	}
 	for (tries = 0; tries < 24; tries++)
 	{
-		const float turn = random() * 2 * M_PI, away = nearest + (furthest - nearest) * random();
+		const float turn = random() * 2 * M_PI, away = nearest + (wide - nearest) * random();
 		vec3_t      at, place;
 		trace_t     tr;
 
 		VectorSet(at, middle[0] + cos(turn) * away, middle[1] + sin(turn) * away, ground + (tries % 3 - (aim->spotCount ? 1 : 0)) * 60);
 		if (!Nav_Place(botNav, at, 60, place))
+		{
+			continue;
+		}
+		if (tries < 16 && (Mount_Commands(teamOf(ent), place, NULL) || Shun_Shelled(place, NULL) || See_Exposed(&bots[ent - g_entities], ent, place, level.time)))
 		{
 			continue;
 		}
@@ -527,7 +536,7 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 
 		for (k = 0, value = 0; k < tries; k++)
 		{
-			float worthIt;
+			float worthIt, safe = 1;
 
 			if (choice->exact)
 			{
@@ -549,6 +558,7 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 			else
 			{
 				VectorCopy(choice->aim->spots[k], at);
+				safe = See_Exposed(bot, ent, at, now) ? 0.6f : 1;
 			}
 			if (!Nav_Path(botNav, feet, at, &who, way, ARRAY_LEN(way), &whole, &length) || !whole)
 			{
@@ -557,8 +567,9 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 			worthIt = choice->exact ? 0 : choice->value * (1 + Distance(at, feet) / choice->far) / (1 + length / choice->far);
 			if (choice->exact)
 			{
-				worthIt = choice->value / (1 + length / (FAR * 0.4f)); // a comrade far away is someone else's
+				worthIt = choice->value / (1 + length / (choice->kind == DO_MAN ? FAR : FAR * 0.4f)); // a comrade far away is someone else's
 			}
+			worthIt *= safe;
 			if (worthIt > value)
 			{
 				value = worthIt;

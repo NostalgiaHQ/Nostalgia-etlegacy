@@ -44,7 +44,7 @@ static qboolean findMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int
 	{
 		const sight_t *sight = &bot->sight[i];
 		const float   away   = Distance(sight->at, ent->client->ps.origin);
-		float         value  = Team_IsMainPlace(sight->at, 600) ? 2 : 1;
+		float         value  = (Team_IsMainPlace(sight->at, 600) ? 2 : 1) + (Mount_Mans(&g_entities[i]) ? 2 : 0); // that one goes nowhere
 		vec3_t        at;
 
 		if (!sight->seenTime || now - sight->seenTime > KNOWN || away < NEAREST || away > FURTHEST)
