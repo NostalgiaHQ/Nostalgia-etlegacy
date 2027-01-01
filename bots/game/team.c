@@ -17,7 +17,10 @@
 #define FRESH      7000    // looks at the way to an aim again after this long
 #define ATTACKERS  0.65f   // of a side that has something main to do, when the map does not say who defends
 #define ALL_OUT    0.9f    // of the side that loses when the time is up
-#define DEFENDERS  0.45f
+#define DEFENDERS  0.25f   // the side that only has to hold
+#define INVADES    900.f   // an enemy this near to an aim is there for it
+#define SEEN       8000    // ms: for so long a side knows of someone one of them saw
+#define DEFUSES    7000    // ms it takes, with getting down to it
 #define NEAR_AIM   1500.f  // here they gather
 #define TOO_NEAR   650.f   // and no nearer than this
 #define PATIENT    8000    // ms at most for those who are behind
@@ -423,11 +426,62 @@ qboolean Team_Waits(const bot_t *bot, const gentity_t *ent)
 	return tr.fraction < 0.9f || away < TOO_NEAR + 200 ? qtrue : qfalse; // not where they are seen from there
 }
 
+/// How many of the other side are known to be there, by anyone of this one: they tell each other.
+static int invaders(team_t team, const objective_t *aim)
+{
+	vec3_t middle;
+	int    i, k, count = 0;
+
+	VectorAdd(aim->mins, aim->maxs, middle);
+	VectorScale(middle, 0.5f, middle);
+	for (i = 0; i < level.maxclients; i++)
+	{
+		for (k = 0; k < level.maxclients; k++)
+		{
+			const sight_t *sight = &bots[k].sight[i];
+
+			if (bots[k].ours && bots[k].alive && g_entities[k].client->sess.sessionTeam == team && sight->seenTime && level.time - sight->seenTime < SEEN && Distance(sight->at, middle) < INVADES)
+			{
+				count++;
+				break;
+			}
+		}
+	}
+	return count;
+}
+
+/// The other side's charge ticks: what it would bring down says how much that matters, and it has to be stopped in time.
+static float alarm(const gentity_t *ent, const objective_t *aim, doing_t kind)
+{
+	const gentity_t *stick = &g_entities[aim->ent];
+	const int       left   = stick->nextthink - level.time;
+	const float     away   = Distance(stick->r.currentOrigin, ent->client->ps.origin);
+	float           most   = 40;
+	int             i;
+
+	if (left < (kind == DO_DEFUSE ? DEFUSES : 3000) + away / 300 * 1000)
+	{
+		return 0; // too late
+	}
+	for (i = 0; i < aimCount; i++)
+	{
+		if (aims[i].kind == DO_BLOW && aims[i].team != aim->team && Act_Dynamite(aims[i].mins, aims[i].maxs, aims[i].team, qtrue) && aims[i].value > most)
+		{
+			most = aims[i].value;
+		}
+	}
+	return most / 22; // 4 and more for what decides the map
+}
+
 float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim, doing_t kind)
 {
 	const team_t      team   = ent->client->sess.sessionTeam;
 	const objective_t *ours  = Team_Main(team), *theirs = Team_Main(otherTeam(team));
 
+	if (aim->kind == DO_DEFUSE && aim->team == team)
+	{
+		return alarm(ent, aim, kind);
+	}
 	if (aim->team == team && ours && aim->kind != DO_DEFUSE && aim->kind != DO_BRING && aim->kind != DO_RETURN)
 	{
 		const qboolean hands = ent->client->sess.playerType == PC_ENGINEER && (ours->kind == DO_BUILD || ours->kind == DO_BLOW) ? qtrue : qfalse;
@@ -445,7 +499,9 @@ float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim
 	}
 	if (kind == DO_GUARD)
 	{
-		return (aim == theirs ? 1.5f : 0.7f) * (bot->attacks ? 0.5f : 1.2f);
+		const int there = Team_MustAttack(team) ? 0 : invaders(team, aim);
+
+		return (aim == theirs ? 1.5f : there ? 1 : 0.7f) * (bot->attacks ? 0.5f : 1.2f) * (1 + 0.3f * MIN(4, there));
 	}
 	return 1;
 }
