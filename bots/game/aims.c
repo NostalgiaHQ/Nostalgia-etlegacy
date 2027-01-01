@@ -17,6 +17,7 @@
 #define SPOTS_OLD    8000  // looks for places to stand again after this long: walls fall, crates get built
 #define MINOR        22.f  // a machine gun nest
 #define POST         38.f  // a command post
+#define LISTED       70.f  // in the map's own list of objectives, which every player can read
 #define MAJOR        100.f // one of the map's main objectives
 
 // The flags of a trigger_objective_info, from the game's g_trigger.c.
@@ -39,20 +40,35 @@ static int         nextTime;
 static struct
 {
 	int ent, riddenMs, idleUntil, idle;
+	int vainMs; // ridden since it last moved
 	qboolean moved;
 	vec3_t at;
 } rides[8];
 static int rideCount;
 
 #define STANDS_STILL 9000  // ms with somebody beside it, and it has not moved: it can't
+#define HALTS        18000 // the same for one that has moved before
+#define LEFT_BRIEFLY 8000
 #define LEFT_ALONE   40000 // then nobody waits beside it for this long, and twice as long each time after
 #define LEFT_LONGEST 320000
 #define IN_ITS_WAY   1000.f // a barrier this near to a vehicle is what holds it up
+#define SWITCH_NEAR  2000.f // a switch this near to a vehicle that stands still may be what it waits for
+#define SWITCH_AGAIN 20000  // ms
+#define SWITCH_WANTED 60000 // ms it takes to get there, with some to spare
+
+/// The switches of the map, and when each was last used.
+static struct
+{
+	int ent, usedTime;
+	int wantedUntil, team, ride; // by whom, and for which vehicle
+} switches[16];
+static int switchCount;
 
 /// Whether it is of use to stand beside a vehicle. Some can't move before something else is done, or stand before a barrier.
-static qboolean rideWorks(const gentity_t *trigger, const gentity_t *vehicle, team_t team, int now)
+static qboolean rideWorks(const gentity_t *trigger, team_t team, int now)
 {
-	const float *at = vehicle ? vehicle->r.currentOrigin : trigger->r.currentOrigin;
+	// The place to stand goes along with the vehicle; the thing it names as its target may be a dummy that never moves.
+	const float *at = trigger->r.absmin;
 	int         i, k, near = 0;
 
 	for (i = 0; i < rideCount && rides[i].ent != trigger->s.number; i++)
@@ -76,6 +92,7 @@ static qboolean rideWorks(const gentity_t *trigger, const gentity_t *vehicle, te
 		rides[i].idleUntil = 0;
 		rides[i].idle      = 0;
 		rides[i].moved     = qtrue;
+		rides[i].vainMs    = 0;
 		return qtrue;
 	}
 	if (now < rides[i].idleUntil)
@@ -86,18 +103,20 @@ static qboolean rideWorks(const gentity_t *trigger, const gentity_t *vehicle, te
 	{
 		const gentity_t *ent = &g_entities[level.sortedClients[k]];
 
-		if (ent->health > 0 && ent->client->sess.sessionTeam == team && Act_Within(ent, trigger->r.absmin, trigger->r.absmax))
+		if (ent->health > 0 && ent->client->sess.sessionTeam == team && trap_EntityContactCapsule(ent->r.absmin, ent->r.absmax, trigger))
 		{
 			near++;
 		}
 	}
 	rides[i].riddenMs += near ? EVERY : 0;
-	if (rides[i].riddenMs > STANDS_STILL)
+	rides[i].vainMs   += near ? EVERY : 0;
+	if (rides[i].riddenMs > (rides[i].moved ? HALTS : STANDS_STILL))
 	{
+		// One that has come some way may only have stopped to shoot a gate open. Only after long is it at the end of its way.
 		rides[i].riddenMs  = 0;
-		rides[i].idle      = MIN(LEFT_LONGEST, rides[i].idle ? rides[i].idle * 2 : LEFT_ALONE);
+		rides[i].idle      = MIN(LEFT_LONGEST, rides[i].idle ? rides[i].idle * 2 : rides[i].moved ? LEFT_BRIEFLY : LEFT_ALONE);
 		rides[i].idleUntil = now + rides[i].idle;
-		rides[i].moved     = rides[i].idle > LEFT_ALONE * 2 ? qfalse : rides[i].moved; // at the end of its way, it seems
+		rides[i].moved     = rides[i].idle > LEFT_BRIEFLY * 8 ? qfalse : rides[i].moved;
 		return qfalse;
 	}
 	return qtrue;
@@ -106,7 +125,7 @@ static qboolean rideWorks(const gentity_t *trigger, const gentity_t *vehicle, te
 /// A vehicle stands before this place, or comes to it.
 static qboolean holdsUpVehicle(const gentity_t *place)
 {
-	vec3_t middle;
+	vec3_t middle, beside;
 	int    i;
 
 	VectorAdd(place->r.absmin, place->r.absmax, middle);
@@ -115,8 +134,10 @@ static qboolean holdsUpVehicle(const gentity_t *place)
 	{
 		const gentity_t *ent = &g_entities[i];
 
-		if (ent->inuse && ent->s.eType == ET_OID_TRIGGER && ent->r.linked && (ent->spawnflags & TOI_VEHICLE) && ent != place && ent->target_ent
-		    && ent->target_ent->s.eType != ET_CONSTRUCTIBLE && Distance(ent->target_ent->r.currentOrigin, middle) < IN_ITS_WAY)
+		VectorAdd(ent->r.absmin, ent->r.absmax, beside);
+		VectorScale(beside, 0.5f, beside);
+
+		if (ent->inuse && ent->s.eType == ET_OID_TRIGGER && ent->r.linked && (ent->spawnflags & TOI_VEHICLE) && ent != place && Distance(beside, middle) < IN_ITS_WAY)
 		{
 			return qtrue;
 		}
@@ -124,9 +145,34 @@ static qboolean holdsUpVehicle(const gentity_t *place)
 	return qfalse;
 }
 
+/// In the map's list of objectives.
+static qboolean isListed(const gentity_t *ent)
+{
+	char info[MAX_INFO_STRING];
+
+	trap_GetConfigstring(CS_OID_DATA + ent->s.teamNum, info, sizeof(info));
+	return Q_atoi(Info_ValueForKey(info, "o")) ? qtrue : qfalse;
+}
+
+void Aims_Pressed(int ent, int now)
+{
+	int i;
+
+	for (i = 0; i < switchCount && switches[i].ent != ent; i++)
+	{
+	}
+	if (i < ARRAY_LEN(switches))
+	{
+		switches[i].ent         = ent;
+		switches[i].usedTime    = now;
+		switches[i].wantedUntil = 0;
+		switchCount          = MAX(switchCount, i + 1);
+	}
+}
+
 void Aims_Reset(void)
 {
-	aimCount = rideCount = nextTime = 0;
+	aimCount = rideCount = switchCount = nextTime = 0;
 	Com_Memset(aims, 0, sizeof(aims));
 }
 
@@ -167,10 +213,29 @@ static void add(doing_t kind, team_t team, const gentity_t *ent, int target, flo
 	VectorCopy(maxs, aim->maxs);
 }
 
+/// Somewhere along the edge of a vehicle's own place, which turns with it: on the street, or on its roof.
+static void besideVehicle(const gentity_t *place, qboolean onTop, vec3_t at)
+{
+	const float yaw  = DEG2RAD(place->r.currentAngles[YAW]);
+	float       x    = place->r.mins[0] + (place->r.maxs[0] - place->r.mins[0]) * random();
+	float       y    = place->r.mins[1] + (place->r.maxs[1] - place->r.mins[1]) * random();
+	const int   side = rand() % 4;
+
+	if (!onTop)
+	{
+		x = side == 0 ? place->r.mins[0] : side == 1 ? place->r.maxs[0] : x;
+		y = side == 2 ? place->r.mins[1] : side == 3 ? place->r.maxs[1] : y;
+	}
+	VectorSet(at, place->r.currentOrigin[0] + x * cos(yaw) - y * sin(yaw), place->r.currentOrigin[1] + x * sin(yaw) + y * cos(yaw),
+	          place->r.currentOrigin[2] + (onTop ? (place->r.mins[2] + place->r.maxs[2]) / 2 : place->r.mins[2]));
+}
+
 /// Finds places to stand in the aim's box.
 static void findSpots(objective_t *aim, int now)
 {
-	int i, k;
+	const qboolean byTouch = aim->kind == DO_BUILD || aim->kind == DO_RIDE ? qtrue : qfalse;
+	const qboolean isVehicle = byTouch && g_entities[aim->ent].r.bmodel && (g_entities[aim->ent].spawnflags & TOI_VEHICLE) && g_entities[aim->ent].s.eType == ET_OID_TRIGGER ? qtrue : qfalse;
+	int            i, k;
 
 	if (aim->spotTime && now - aim->spotTime < SPOTS_OLD)
 	{
@@ -178,17 +243,28 @@ static void findSpots(objective_t *aim, int now)
 	}
 	aim->spotTime  = now;
 	aim->spotCount = 0;
-	for (i = 0; i < 40 && aim->spotCount < ARRAY_LEN(aim->spots); i++)
+	for (i = 0; i < (byTouch ? 90 : 40) && aim->spotCount < ARRAY_LEN(aim->spots); i++)
 	{
 		vec3_t at, place;
 
-		for (k = 0; k < 2; k++)
+		if (isVehicle)
 		{
-			at[k] = aim->mins[k] + (aim->maxs[k] - aim->mins[k]) * (i ? 0.1f + 0.8f * random() : 0.5f);
+			if (i >= 60 && aim->spotCount)
+			{
+				break; // its roof only when there is no place beside it
+			}
+			besideVehicle(&g_entities[aim->ent], i >= 60 ? qtrue : qfalse, at);
 		}
-		at[2] = aim->mins[2] + (aim->maxs[2] - aim->mins[2]) * (i & 1 ? 0.5f : 0);
+		else
+		{
+			for (k = 0; k < 2; k++)
+			{
+				at[k] = aim->mins[k] + (aim->maxs[k] - aim->mins[k]) * (i ? 0.1f + 0.8f * random() : 0.5f);
+			}
+			at[2] = aim->mins[2] + (aim->maxs[2] - aim->mins[2]) * (i & 1 ? 0.5f : 0);
+		}
 		if (!Nav_Place(botNav, at, 28, place) || place[0] + 14 < aim->mins[0] || place[0] - 14 > aim->maxs[0] || place[1] + 14 < aim->mins[1] || place[1] - 14 > aim->maxs[1]
-		    || place[2] > aim->maxs[2] - 4 || place[2] + 60 < aim->mins[2])
+		    || place[2] > aim->maxs[2] - 4 || place[2] + 60 < aim->mins[2] || (byTouch && !Act_Touches(place, 8, &g_entities[aim->ent])))
 		{
 			continue;
 		}
@@ -204,7 +280,7 @@ static void findSpots(objective_t *aim, int now)
 }
 
 /// Something of note was done: a vehicle that could not move before may do so now.
-static void tryRidesAgain(int now)
+static void tryRidesAgain(const vec3_t where, int now)
 {
 	int i;
 
@@ -213,6 +289,10 @@ static void tryRidesAgain(int now)
 		rides[i].idle      = 0;
 		rides[i].idleUntil = MIN(rides[i].idleUntil, now);
 		rides[i].riddenMs  = 0;
+		if (Distance(rides[i].at, where) < IN_ITS_WAY * 1.5f)
+		{
+			rides[i].vainMs = 0;
+		}
 	}
 }
 
@@ -222,7 +302,8 @@ qboolean Aims_OnTheMove(const objective_t *aim)
 
 	for (i = 0; i < rideCount && (aim->kind == DO_RIDE || (aim->kind == DO_BUILD && (g_entities[aim->ent].spawnflags & TOI_VEHICLE))); i++)
 	{
-		if (rides[i].moved && Distance(rides[i].at, aim->mins) < 500)
+		// One that was ridden in vain for long is at the end of its way: what it came for is worth more now.
+		if (rides[i].moved && rides[i].vainMs < HALTS && Distance(rides[i].at, aim->mins) < 500)
 		{
 			return qtrue;
 		}
@@ -249,6 +330,80 @@ static void dropBrokenRides(void)
 	}
 }
 
+/// A vehicle that either side can move, each its own way: the map has a place to stand for each of them.
+static void fromSharedVehicle(const gentity_t *ent, int beforeCount, int now)
+{
+	int i;
+
+	for (i = MAX_CLIENTS; i < level.num_entities && ent->scriptName; i++)
+	{
+		const gentity_t *place = &g_entities[i];
+
+		if (place->inuse && place->r.linked && place->classname && !Q_stricmp(place->classname, "trigger_multiple") && place->scriptName && !Q_stricmp(place->scriptName, ent->scriptName)
+		    && ((place->spawnflags & 3) == 1 || (place->spawnflags & 3) == 2))
+		{
+			const team_t team = place->spawnflags & 1 ? TEAM_AXIS : TEAM_ALLIES;
+
+			if (rideWorks(place, team, now))
+			{
+				add(DO_RIDE, team, place, -1, Team_MustAttack(team) ? MAJOR * 0.7f : POST, place->r.absmin, place->r.absmax, beforeCount);
+			}
+		}
+	}
+}
+
+/// A switch near a vehicle that stands still although somebody is with it.
+static void fromSwitch(gentity_t *ent, int beforeCount, int now)
+{
+	vec3_t middle, mins, maxs;
+	int    i, k;
+
+	for (k = 0; k < switchCount && switches[k].ent != ent->s.number; k++)
+	{
+	}
+	if (k == ARRAY_LEN(switches))
+	{
+		return;
+	}
+	if (k == switchCount)
+	{
+		Com_Memset(&switches[k], 0, sizeof(switches[k]));
+		switches[k].ent      = ent->s.number;
+		switches[k].usedTime = -SWITCH_AGAIN;
+		switchCount++;
+	}
+	if (now - switches[k].usedTime < SWITCH_AGAIN)
+	{
+		return;
+	}
+	VectorAdd(ent->r.absmin, ent->r.absmax, middle);
+	VectorScale(middle, 0.5f, middle);
+	for (i = 0; i < rideCount; i++)
+	{
+		const gentity_t *ride = &g_entities[rides[i].ent];
+		const team_t    team  = ride->s.eType == ET_OID_TRIGGER ? (ride->spawnflags & TOI_ALLIES ? TEAM_ALLIES : TEAM_AXIS) : (ride->spawnflags & 1 ? TEAM_AXIS : TEAM_ALLIES);
+
+		if (now < rides[i].idleUntil && Distance(rides[i].at, middle) < SWITCH_NEAR && Team_MustAttack(team)
+		    && (!ent->allowteams || (ent->allowteams & (team == TEAM_AXIS ? ALLOW_AXIS_TEAM : ALLOW_ALLIED_TEAM))))
+		{
+			switches[k].wantedUntil = now + SWITCH_WANTED;
+			switches[k].team        = team;
+			switches[k].ride        = i;
+		}
+	}
+	// It counts until somebody has used it, or the vehicle goes on without.
+	if (now >= switches[k].wantedUntil || Distance(rides[switches[k].ride].at, middle) > SWITCH_NEAR)
+	{
+		return;
+	}
+	for (i = 0; i < 3; i++)
+	{
+		mins[i] = ent->r.absmin[i] - (i < 2 ? 50 : 70);
+		maxs[i] = ent->r.absmax[i] + (i < 2 ? 50 : 20);
+	}
+	add(DO_PRESS, switches[k].team, ent, -1, MAJOR * 1.3f, mins, maxs, beforeCount);
+}
+
 static void fromTrigger(gentity_t *ent, int beforeCount, int now)
 {
 	gentity_t *target = ent->target_ent;
@@ -265,10 +420,14 @@ static void fromTrigger(gentity_t *ent, int beforeCount, int now)
 		team = ent->spawnflags & TOI_ALLIES ? TEAM_ALLIES : TEAM_AXIS;
 		VectorCopy(ent->r.absmin, mins);
 		VectorCopy(ent->r.absmax, maxs);
-		if (rideWorks(ent, target, team, now))
+		if (rideWorks(ent, team, now))
 		{
 			add(DO_RIDE, team, ent, target ? target->s.number : -1, MAJOR * 0.7f, mins, maxs, beforeCount);
 		}
+	}
+	else if (ent->spawnflags & TOI_VEHICLE)
+	{
+		fromSharedVehicle(ent, beforeCount, now);
 	}
 	if (!target)
 	{
@@ -287,6 +446,10 @@ static void fromTrigger(gentity_t *ent, int beforeCount, int now)
 			{
 				value = holdsUpVehicle(ent) ? MAJOR * 1.2f : POST; // barriers, which have no article in their names
 			}
+			else if (value == MINOR && isListed(ent))
+			{
+				value = holdsUpVehicle(ent) ? MAJOR * 1.2f : LISTED;
+			}
 			if (thing && thing->s.teamNum == team && !G_ConstructionIsFullyBuilt(thing) && !(theirs && theirs != thing && G_ConstructionIsPartlyBuilt(theirs)))
 			{
 				add(DO_BUILD, team, ent, thing->s.number, value, ent->r.absmin, ent->r.absmax, beforeCount);
@@ -300,13 +463,15 @@ static void fromTrigger(gentity_t *ent, int beforeCount, int now)
 	}
 	else if (!Q_stricmp(target->classname, "func_explosive") && target->r.linked && target->health > 0)
 	{
+		const float worthIt = (ent->spawnflags & TOI_MAIN) || isListed(ent) ? MAJOR : POST;
+
 		if (ent->spawnflags & TOI_AXIS)
 		{
-			add(DO_BLOW, TEAM_ALLIES, ent, target->s.number, ent->spawnflags & TOI_MAIN ? MAJOR : POST, ent->r.absmin, ent->r.absmax, beforeCount);
+			add(DO_BLOW, TEAM_ALLIES, ent, target->s.number, worthIt, ent->r.absmin, ent->r.absmax, beforeCount);
 		}
 		if (ent->spawnflags & TOI_ALLIES)
 		{
-			add(DO_BLOW, TEAM_AXIS, ent, target->s.number, ent->spawnflags & TOI_MAIN ? MAJOR : POST, ent->r.absmin, ent->r.absmax, beforeCount);
+			add(DO_BLOW, TEAM_AXIS, ent, target->s.number, worthIt, ent->r.absmin, ent->r.absmax, beforeCount);
 		}
 	}
 }
@@ -358,6 +523,10 @@ void Aims_Update(int now)
 		{
 			fromPrize(ent, beforeCount);
 		}
+		else if (!Q_stricmp(ent->classname, "func_invisible_user"))
+		{
+			fromSwitch(ent, beforeCount, now);
+		}
 		else if (!Q_stricmp(ent->classname, "team_WOLF_checkpoint"))
 		{
 			int team;
@@ -396,9 +565,9 @@ void Aims_Update(int now)
 		for (k = 0; k < aimCount && (aims[k].ent != before[i].ent || aims[k].kind != before[i].kind || aims[k].team != before[i].team); k++)
 		{
 		}
-		if (k == aimCount && before[i].value >= MAJOR && before[i].kind != DO_DEFUSE)
+		if (k == aimCount && before[i].value >= LISTED && before[i].kind != DO_DEFUSE && before[i].kind != DO_RIDE)
 		{
-			tryRidesAgain(now); // done, or no longer asked for
+			tryRidesAgain(before[i].mins, now); // done, or no longer asked for
 			break;
 		}
 	}

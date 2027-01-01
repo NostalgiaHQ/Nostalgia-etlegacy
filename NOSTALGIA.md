@@ -85,7 +85,8 @@ waypoint file. Build with `-DFEATURE_OMNIBOT=OFF`, so that its interface in `ven
 | `bots/game/skill.c` | The five levels of skill, from Recruit to Veteran, in one table. |
 | `bots/game/see.c`, `look.c`, `fight.c` | What a bot sees, hears and calls out; how fast it turns; whom it shoots at, how steadily, with what. |
 | `bots/game/throw.c` | Works out the arc of what is thrown: hand grenades, the rifle's grenade, the marker for an air strike and the covert's smoke; runs from what is about to go off. |
-| `bots/game/heavy.c` | The soldier's rocket, and the machine gun that is set up lying down. |
+| `bots/game/heavy.c` | The soldier's rocket and mortar, the machine gun that is set up lying down, and the covert's scope. |
+| `bots/game/satchel.c` | The covert's satchel charge: who carries one, and when to set it off. |
 | `bots/game/team.c` | A mind for each side: its main effort, who goes for it and who holds, when they gather and set off together, another way after three failures, and the class it lacks. |
 | `bots/game/call.c` | The voice menu: who comes when someone calls for a medic, ammunition, an engineer or company, and the bots' own calls. |
 | `bots/game/shun.c` | Places to walk round: mines a side knows of, and where a bot got stuck. |
@@ -101,7 +102,7 @@ waypoint file. Build with `-DFEATURE_OMNIBOT=OFF`, so that its interface in `ven
 | `bots/third_party/recastnavigation` | Recast and Detour 1.6.0 (commit 6dc1667f), unchanged, zlib licence. |
 
 Settings: `bots_count`, `bots_team` (`axis`, `allies`, or empty for even teams) and `bots_skill` (1 to 5, or `2 4` for a mix).
-For testing: `bots_class` (one class for all), `bots_goal` (a name from the map, `x y z`, or `anywhere`; empty for the match
+For testing: `bots_class` (one class for all), `bots_weapon` (weapons by number, for those who may carry them), `bots_goal` (a name from the map, `x y z`, or `anywhere`; empty for the match
 itself), `bots_peace 1` (nobody shoots) and `bots_report` (1 tells what they do, 2 follows every jump).
 
 ## Building

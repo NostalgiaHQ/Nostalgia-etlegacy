@@ -263,7 +263,7 @@ static qboolean findSmoke(const bot_t *bot, const gentity_t *ent, vec3_t out)
 	{
 		out[i] = (aim->mins[i] + aim->maxs[i]) / 2 * 0.75f + aim->from[enemy][i] * 0.25f;
 	}
-	out[2] = aim->mins[2];
+	out[2] = aim->spotCount ? aim->spots[0][2] : aim->mins[2]; // the box may begin far below the street
 	away   = Distance(out, ent->client->ps.origin);
 	for (i = 0; i < level.numConnectedClients; i++)
 	{
@@ -345,6 +345,10 @@ qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 
 	if (!toss->weapon)
 	{
+		if (!bot->walk.going && (bot->task.kind == DO_BUILD || bot->task.kind == DO_BLOW || bot->task.kind == DO_DEFUSE || bot->task.kind == DO_PRESS))
+		{
+			return qfalse; // has its hands full
+		}
 		if (now < toss->nextTime || bot->walk.leap.going || ent->waterlevel > 1 || ps->groundEntityNum == ENTITYNUM_NONE)
 		{
 			return qfalse;
@@ -467,6 +471,10 @@ qboolean Throw_Flee(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 		if (thing->methodOfDeath == MOD_GRENADE_LAUNCHER || thing->methodOfDeath == MOD_GRENADE_PINEAPPLE)
 		{
 			radius = now - thing->s.pos.trTime > skill->reaction ? BLAST : 0;
+		}
+		else if (thing->methodOfDeath == MOD_SATCHEL)
+		{
+			radius = thing->parent == ent ? 380 : 0; // its own: only then can it be set off
 		}
 		else if (thing->s.weapon == WP_SMOKE_MARKER)
 		{

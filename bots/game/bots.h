@@ -119,6 +119,7 @@ typedef enum
 	DO_TAKE,    ///< steal what the others guard
 	DO_BRING,   ///< carry it to where it belongs
 	DO_RETURN,  ///< touch our own that lies about
+	DO_PRESS,   ///< use a switch: one that sets a track, or fires a gun
 	DO_RIDE,    ///< stay near our vehicle, so that it moves
 	// Around those.
 	DO_COVER,   ///< stand by while a comrade works
@@ -283,6 +284,12 @@ int Fight_Held(const gentity_t *ent, weapon_t weapon);
 qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
 /// The soldier's rocket and machine gun. Returns qtrue while it is busy with one and must not walk.
 qboolean Heavy_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
+/// The satchel this one has put down. NULL for none.
+gentity_t *Satchel_Of(const gentity_t *ent);
+/// It has one, and it would bring this down.
+qboolean Satchel_Fits(const gentity_t *ent, const objective_t *aim);
+/// Sets it off when it is time. Returns qtrue while the wire is in its hands.
+qboolean Satchel_Think(const bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
 /// Nothing but sky above: bombs and shells reach it.
 qboolean Throw_OpenAbove(const vec3_t at);
 /// Tells how many came to be thrown, and why not the others.
@@ -303,6 +310,8 @@ gentity_t *Mine_ToArm(const bot_t *bot, const gentity_t *ent);
 void Aims_Update(int now);
 /// It is about a vehicle that has come some way already.
 qboolean Aims_OnTheMove(const objective_t *aim);
+/// Somebody has just used this switch: nobody needs to for a while.
+void Aims_Pressed(int ent, int now);
 /// Another match.
 void Aims_Reset(void);
 extern objective_t aims[];
@@ -321,6 +330,7 @@ qboolean Act_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now);
 qboolean Act_Early(const bot_t *bot, const gentity_t *ent);
 /// The player's box touches this one.
 qboolean Act_Within(const gentity_t *ent, const vec3_t mins, const vec3_t maxs);
+qboolean Act_Touches(const vec3_t feet, float wide, const gentity_t *thing);
 /// Dynamite near a place: of this team, armed or not. NULL for none.
 gentity_t *Act_Dynamite(const vec3_t mins, const vec3_t maxs, team_t team, qboolean armed);
 /// The special charge of its class is ready for this weapon.
@@ -333,6 +343,8 @@ void Team_Update(int now);
 qboolean Team_Start(team_t team, vec3_t out);
 /// ms until the next of its fallen come back.
 int Team_Wave(team_t team);
+/// The map names the other side as the one that defends: this one has to get somewhere before the time is up.
+qboolean Team_MustAttack(team_t team);
 /// Its main effort. NULL for none.
 const objective_t *Team_Main(team_t team);
 /// The main effort of either side.

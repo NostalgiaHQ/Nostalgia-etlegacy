@@ -15,7 +15,9 @@
 
 #define EVERY      400     // ms
 #define FRESH      7000    // looks at the way to an aim again after this long
-#define ATTACKERS  0.65f   // of a side that has something main to do
+#define ATTACKERS  0.65f   // of a side that has something main to do, when the map does not say who defends
+#define ALL_OUT    0.9f    // of the side that loses when the time is up
+#define DEFENDERS  0.45f
 #define NEAR_AIM   1500.f  // here they gather
 #define TOO_NEAR   650.f   // and no nearer than this
 #define PATIENT    8000    // ms at most for those who are behind
@@ -33,6 +35,7 @@ typedef struct
 	int failures;
 	unsigned way;            // which way they try: any number
 	int avoid, avoidUntil;   // an aim to leave alone for a while
+	int parts;               // how many there were when the parts were handed out
 } mind_t;
 
 static mind_t minds[2];
@@ -74,6 +77,21 @@ qboolean Team_Start(team_t team, vec3_t out)
 		}
 	}
 	return count > 0 ? qtrue : qfalse;
+}
+
+/// Whom the map names as the defender: TEAM_FREE when it does not.
+static team_t defender(void)
+{
+	char info[MAX_INFO_STRING], *who;
+
+	trap_GetConfigstring(CS_MULTI_INFO, info, sizeof(info));
+	who = Info_ValueForKey(info, "d");
+	return !who[0] ? TEAM_FREE : Q_atoi(who) ? TEAM_ALLIES : TEAM_AXIS;
+}
+
+qboolean Team_MustAttack(team_t team)
+{
+	return defender() == otherTeam(team) ? qtrue : qfalse;
 }
 
 int Team_Wave(team_t team)
@@ -177,13 +195,13 @@ static void chooseMain(team_t team, int now)
 		}
 		if (aim->kind == DO_RIDE)
 		{
-			value *= 1.35f; // this is how such a map is won
+			value *= Aims_OnTheMove(aim) ? 1.35f : 0.6f; // this is how such a map is won, once it runs
 		}
 		value *= Aims_OnTheMove(aim) ? 1.6f : 1;
 		value /= 1 + aim->away[side] / 12000;
 		if (aim->ent == mind->avoid && now < mind->avoidUntil)
 		{
-			value *= 0.5f;
+			value *= 0.7f;
 		}
 		if (aim->ent == mind->ent && aim->kind == mind->kind)
 		{
@@ -211,12 +229,15 @@ static void chooseMain(team_t team, int now)
 	}
 }
 
-/// Who goes for the main effort, and who holds. Engineers and medics go first; nobody changes without need.
+/// Who goes for the main effort, and who holds. Hands, a medic and guns go together; nobody changes without need.
 static void handOutParts(team_t team)
 {
-	static const int order[] = { PC_ENGINEER, PC_MEDIC, PC_SOLDIER, PC_FIELDOPS, PC_COVERTOPS };
+	static const int order[] = { PC_ENGINEER, PC_MEDIC, PC_SOLDIER, PC_ENGINEER, PC_FIELDOPS, PC_MEDIC, PC_COVERTOPS, PC_SOLDIER, PC_ENGINEER, PC_FIELDOPS };
 	const mind_t     *mind   = mindOf(team);
-	int              i, k, all = 0, attack = 0, wanted;
+	const team_t     holds   = defender();
+	const float      share   = holds == TEAM_FREE ? ATTACKERS : holds == team ? DEFENDERS : ALL_OUT;
+	qboolean         taken[MAX_CLIENTS] = { qfalse };
+	int              i, k, all = 0, attack = 0, wanted, left;
 
 	for (i = 0; i < level.maxclients; i++)
 	{
@@ -226,18 +247,29 @@ static void handOutParts(team_t team)
 			attack += bots[i].attacks ? 1 : 0;
 		}
 	}
-	wanted = mind->kind ? (int)(all * ATTACKERS + 0.5f) : 0;
-	for (k = 0; k < ARRAY_LEN(order) && attack != wanted; k++)
+	wanted = mind->kind ? (int)(all * share + 0.5f) : 0;
+	if (attack == wanted && mind->parts == all)
 	{
-		const int class = order[attack < wanted ? k : ARRAY_LEN(order) - 1 - k];
-
-		for (i = 0; i < level.maxclients && attack != wanted; i++)
+		return;
+	}
+	mindOf(team)->parts = all;
+	for (k = 0, left = wanted; left > 0 && k < ARRAY_LEN(order) * MAX_CLIENTS / 4; k++)
+	{
+		for (i = 0; i < level.maxclients; i++)
 		{
-			if (bots[i].ours && g_entities[i].client && g_entities[i].client->sess.sessionTeam == team && g_entities[i].client->sess.playerType == class && bots[i].attacks == (attack > wanted ? qtrue : qfalse))
+			if (bots[i].ours && !taken[i] && g_entities[i].client && g_entities[i].client->sess.sessionTeam == team && g_entities[i].client->sess.playerType == order[k % ARRAY_LEN(order)])
 			{
-				bots[i].attacks = attack < wanted ? qtrue : qfalse;
-				attack         += attack < wanted ? 1 : -1;
+				taken[i] = qtrue;
+				left--;
+				break;
 			}
+		}
+	}
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (bots[i].ours && g_entities[i].client && g_entities[i].client->sess.sessionTeam == team)
+		{
+			bots[i].attacks = taken[i];
 		}
 	}
 }
@@ -345,6 +377,7 @@ qboolean Team_Waits(const bot_t *bot, const gentity_t *ent)
 	}
 	VectorAdd(aim->mins, aim->maxs, middle);
 	VectorScale(middle, 0.5f, middle);
+	middle[2] = MAX(middle[2], aim->spots[0][2] + 40);
 	away = Distance(ent->client->ps.origin, middle);
 	if (away > NEAR_AIM - 150 || away < TOO_NEAR)
 	{
@@ -386,7 +419,7 @@ qboolean Team_IsMainPlace(const vec3_t at, float radius)
 	{
 		const objective_t *aim = Team_Main(side ? TEAM_ALLIES : TEAM_AXIS);
 
-		if (aim && Distance(aim->mins, at) < radius)
+		if (aim && Distance(aim->spotCount ? aim->spots[0] : aim->mins, at) < radius)
 		{
 			return qtrue;
 		}

@@ -7,7 +7,8 @@
  */
 /**
  * @file heavy.c
- * @brief The soldier's heavy weapons: the rocket, the machine gun that is set up lying down, and the mortar.
+ * @brief The soldier's heavy weapons: the rocket, the machine gun that is set up lying down, and the mortar. And the
+ * covert's telescope, which asks for the same patience.
  */
 #include "bots.h"
 
@@ -27,6 +28,9 @@
 #define TUBE_ARC      27.f
 #define TUBE_NEWS     7000  // ms for which it is worth firing at where someone was seen
 #define TUBE_PATIENCE 9000  // ms without anything to fire at before it packs up
+
+#define SCOPE_FAR     1000.f
+#define SCOPE_PAUSE   4500  // ms it stops for on its way somewhere
 
 static weapon_t rocketOf(const gentity_t *ent)
 {
@@ -348,8 +352,74 @@ static qboolean tube(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 	return qtrue;
 }
 
+/// The rifle a telescope belongs to, with rounds in it.
+static weapon_t scopedRifle(const gentity_t *ent)
+{
+	static const weapon_t rifles[] = { WP_K43, WP_GARAND, WP_FG42 };
+	int                   i;
+
+	for (i = 0; i < ARRAY_LEN(rifles); i++)
+	{
+		if (COM_BitCheck(ent->client->ps.weapons, rifles[i]) && COM_BitCheck(ent->client->ps.weapons, GetWeaponTableData(rifles[i])->weapAlts) && Fight_Clip(ent, rifles[i]) > 0)
+		{
+			return rifles[i];
+		}
+	}
+	return WP_NONE;
+}
+
+/// Looks through the telescope at someone far away, or at where they come from while it holds a place. Stands still for it:
+/// the game takes it from the eye of anyone who runs.
+static qboolean scope(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
+{
+	const playerState_t *ps    = &ent->client->ps;
+	heavy_t             *heavy = &bot->heavy;
+	const weapon_t      rifle  = scopedRifle(ent);
+	const weapon_t      glass  = rifle == WP_NONE ? WP_NONE : GetWeaponTableData(rifle)->weapAlts;
+	const qboolean      isSet  = rifle != WP_NONE && ps->weapon == glass ? qtrue : qfalse;
+	const qboolean      holds  = !bot->walk.going && (bot->task.kind == DO_GUARD || bot->task.kind == DO_COVER) ? qtrue : qfalse;
+	const float         far    = isSet ? SCOPE_FAR * 0.75f : SCOPE_FAR;
+	qboolean            wants;
+
+	if (rifle == WP_NONE || now < heavy->gunTime || bot->walk.leap.going || ps->groundEntityNum == ENTITYNUM_NONE || ent->waterlevel > 1 || now - bot->hurtTime < 500)
+	{
+		return qfalse;
+	}
+	if (bot->enemy >= 0)
+	{
+		wants = now - bot->sight[bot->enemy].seenTime < 2500 && Distance(bot->sight[bot->enemy].at, ps->origin) > far ? qtrue : qfalse;
+	}
+	else
+	{
+		wants = holds && Skill_Get(bot->level)->care > 0.5f && Distance(bot->task.watch, ps->origin) > far ? qtrue : qfalse;
+	}
+	if (!wants)
+	{
+		heavy->tubeTime = 0;
+		return qfalse;
+	}
+	if (!heavy->tubeTime)
+	{
+		heavy->tubeTime = now;
+	}
+	else if (!holds && now - heavy->tubeTime > SCOPE_PAUSE)
+	{
+		heavy->tubeTime = 0;
+		heavy->gunTime  = now + SCOPE_PAUSE * 2; // on with what it was about
+		return qfalse;
+	}
+	cmd->weapon    = ps->weapon == rifle || isSet ? glass : rifle;
+	cmd->wbuttons &= ~WBUTTON_RELOAD;
+	cmd->upmove    = -127;
+	return bot->enemy >= 0 || !holds ? qtrue : qfalse; // while it only watches, its eyes wander as always
+}
+
 qboolean Heavy_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 {
+	if (ent->client->sess.playerType == PC_COVERTOPS)
+	{
+		return scope(bot, ent, cmd, now);
+	}
 	if (ent->client->sess.playerType != PC_SOLDIER)
 	{
 		return qfalse;

@@ -424,7 +424,7 @@ static void think(int num, int now)
 			See_Think(bot, ent, now);
 		}
 		fighting = Fight_Think(bot, ent, &cmd, now);
-		busy     = !botsPeace.integer && (Heavy_Think(bot, ent, &cmd, now) || Throw_Think(bot, ent, &cmd, now)) ? qtrue : qfalse;
+		busy     = !botsPeace.integer && (Heavy_Think(bot, ent, &cmd, now) || Satchel_Think(bot, ent, &cmd, now) || Throw_Think(bot, ent, &cmd, now)) ? qtrue : qfalse;
 		Look_Turn(&bot->look, skill, (level.time - level.previousTime) / 1000.f);
 		if (bot->goalSerial != goalSerial && botsGoal.string[0] && now >= bot->retryTime)
 		{

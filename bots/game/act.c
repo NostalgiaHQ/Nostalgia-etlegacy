@@ -27,6 +27,15 @@ qboolean Act_Within(const gentity_t *ent, const vec3_t mins, const vec3_t maxs)
 	return qtrue;
 }
 
+/// The game's own test, by the thing's real shape: the box round one that stands at an angle is far wider than it is.
+qboolean Act_Touches(const vec3_t feet, float wide, const gentity_t *thing)
+{
+	const vec3_t mins = { feet[0] - wide, feet[1] - wide, feet[2] };
+	const vec3_t maxs = { feet[0] + wide, feet[1] + wide, feet[2] + 72 };
+
+	return trap_EntityContactCapsule(mins, maxs, thing);
+}
+
 gentity_t *Act_Dynamite(const vec3_t mins, const vec3_t maxs, team_t team, qboolean armed)
 {
 	int i, k;
@@ -129,13 +138,51 @@ static void mend(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 	}
 }
 
+/// Whether pliers held out at this would work on what is meant for the place: the game wants the ground or the open there.
+/// On the steel of the tank itself they do nothing.
+static qboolean takesPliers(const gentity_t *ent, const vec3_t eyes, const vec3_t at)
+{
+	vec3_t  way, end;
+	trace_t tr;
+
+	VectorSubtract(at, eyes, way);
+	VectorNormalize(way);
+	VectorMA(eyes, CH_MAX_DIST, way, end);
+	trap_EngineerTrace((gentity_t *)ent, &tr, eyes, NULL, NULL, end, ent->s.number, MASK_SHOT);
+	return tr.fraction == 1.f || tr.entityNum == ENTITYNUM_WORLD || tr.entityNum == ENTITYNUM_NONE || Distance(eyes, tr.endpos) > CH_BREAKABLE_DIST || g_entities[tr.entityNum].s.eType == ET_CONSTRUCTIBLE ? qtrue : qfalse;
+}
+
+/// Where to hold them: at the thing when that works, else at the ground beside it, else past it.
+static void findHold(const gentity_t *ent, const vec3_t eyes, vec3_t at)
+{
+	const float straight = RAD2DEG(atan2(at[1] - eyes[1], at[0] - eyes[0]));
+	int         i;
+
+	for (i = 0; i < 16 && !takesPliers(ent, eyes, at); i++)
+	{
+		const float yaw = DEG2RAD(straight + (i & 1 ? 45 : -45) * ((i % 8 + 1) / 2));
+
+		VectorSet(at, eyes[0] + 40 * cos(yaw), eyes[1] + 40 * sin(yaw), eyes[2] - (i < 8 ? 45 : 4));
+	}
+}
+
 static qboolean build(bot_t *bot, gentity_t *ent, usercmd_t *cmd)
 {
 	gentity_t *thing = &g_entities[bot->task.target];
 	vec3_t    at, eyes;
 
+	VectorCopy(ent->client->ps.origin, at);
+	at[2] += ent->r.mins[2];
 	if (!Act_Within(ent, bot->task.mins, bot->task.maxs))
 	{
+		return qfalse;
+	}
+	if (!Act_Touches(at, 18, &g_entities[bot->task.ent]))
+	{
+		if (!bot->walk.going)
+		{
+			closeIn(bot, ent, bot->task.at, 4, cmd);
+		}
 		return qfalse;
 	}
 	if (!ReadyToConstruct(ent, thing, qfalse))
@@ -158,7 +205,8 @@ static qboolean build(bot_t *bot, gentity_t *ent, usercmd_t *cmd)
 	{
 		VectorSet(at, eyes[0] + 40 * cos(DEG2RAD(bot->look.yaw)), eyes[1] + 40 * sin(DEG2RAD(bot->look.yaw)), eyes[2] - 30);
 	}
-	workOn(bot, ent, WP_PLIERS, at, 40, cmd);
+	findHold(ent, eyes, at);
+	workOn(bot, ent, WP_PLIERS, at, 12, cmd);
 	return qtrue;
 }
 
@@ -229,6 +277,61 @@ static qboolean mine(bot_t *bot, gentity_t *ent, usercmd_t *cmd)
 	if (ent->client->buttons & BUTTON_ATTACK)
 	{
 		cmd->buttons &= ~BUTTON_ATTACK;
+	}
+	return qtrue;
+}
+
+/// Puts the satchel down at the foot of it; satchel.c sets it off once this one is away.
+static qboolean plantSatchel(bot_t *bot, const gentity_t *ent, usercmd_t *cmd)
+{
+	const gentity_t *thing = &g_entities[bot->task.target];
+	vec3_t          at, eyes;
+
+	if (!Act_Within(ent, bot->task.mins, bot->task.maxs) || Satchel_Of(ent) || !Act_Charged(ent, WP_SATCHEL))
+	{
+		return qfalse;
+	}
+	See_Eyes(ent, eyes);
+	VectorAdd(thing->r.absmin, thing->r.absmax, at);
+	VectorScale(at, 0.5f, at);
+	VectorSubtract(at, eyes, at);
+	at[2] = 0;
+	VectorNormalize(at);
+	VectorMA(eyes, 20, at, at);
+	at[2] -= 45;
+	workOn(bot, ent, WP_SATCHEL, at, 12, cmd);
+	if (ent->client->buttons & BUTTON_ATTACK)
+	{
+		cmd->buttons &= ~BUTTON_ATTACK;
+	}
+	return qtrue;
+}
+
+/// Uses a switch, as a person would: looks at it and presses the key.
+static qboolean press(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
+{
+	const gentity_t *thing = &g_entities[bot->task.ent];
+	vec3_t          at, eyes;
+
+	See_Eyes(ent, eyes);
+	VectorAdd(thing->r.absmin, thing->r.absmax, at);
+	VectorScale(at, 0.5f, at);
+	if (Distance(at, eyes) > 150)
+	{
+		return qfalse;
+	}
+	closeIn(bot, ent, at, 40, cmd);
+	Look_At(&bot->look, eyes, at, 1);
+	if (Look_Off(&bot->look, eyes, at) < 6 && !(ent->client->buttons & BUTTON_ACTIVATE))
+	{
+		cmd->buttons   |= BUTTON_ACTIVATE;
+		bot->task.stage++;
+		if (bot->task.stage > 2)
+		{
+			Aims_Pressed(bot->task.ent, now);
+			bot->task.kind = DO_NOTHING;
+			bot->thinkTime = 0;
+		}
 	}
 	return qtrue;
 }
@@ -364,11 +467,13 @@ qboolean Act_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 	case DO_BUILD:
 		return build(bot, ent, cmd);
 	case DO_BLOW:
-		return blow(bot, ent, cmd);
+		return ent->client->sess.playerType == PC_COVERTOPS ? plantSatchel(bot, ent, cmd) : blow(bot, ent, cmd);
 	case DO_DEFUSE:
 		return defuse(bot, ent, cmd);
 	case DO_MINE:
 		return mine(bot, ent, cmd);
+	case DO_PRESS:
+		return press(bot, ent, cmd, now);
 	case DO_REVIVE:
 		return revive(bot, ent, cmd);
 	case DO_HEAL:

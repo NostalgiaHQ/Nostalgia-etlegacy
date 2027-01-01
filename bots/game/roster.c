@@ -17,7 +17,7 @@ qboolean G_IsClassFull(gentity_t *ent, int playerType, team_t team);
 
 #define LEVEL_KEY "bots_level" // in a bot's userinfo, which outlives the map
 
-static vmCvar_t botsCount, botsTeam, botsSkill, botsClass;
+static vmCvar_t botsCount, botsTeam, botsSkill, botsClass, botsWeapon;
 
 static const char *names[] =
 {
@@ -34,6 +34,7 @@ void Roster_Init(void)
 	trap_Cvar_Register(&botsTeam, "bots_team", "", 0);
 	trap_Cvar_Register(&botsSkill, "bots_skill", "3", CVAR_ARCHIVE);
 	trap_Cvar_Register(&botsClass, "bots_class", "", 0);
+	trap_Cvar_Register(&botsWeapon, "bots_weapon", "", 0); // for tests: the game's numbers for one weapon, or for one of each side
 }
 
 void Roster_Update(void)
@@ -42,6 +43,7 @@ void Roster_Update(void)
 	trap_Cvar_Update(&botsTeam);
 	trap_Cvar_Update(&botsSkill);
 	trap_Cvar_Update(&botsClass);
+	trap_Cvar_Update(&botsWeapon);
 }
 
 int Roster_Wanted(void)
@@ -58,6 +60,31 @@ static int pickLevel(void)
 	low  = MAX(1, MIN(SKILLS, low));
 	high = MAX(low, MIN(SKILLS, high));
 	return low + rand() % (high - low + 1);
+}
+
+/// The level of a new bot. Every second one makes up for the one before it, so that neither side gets all the good ones.
+static int levelFor(team_t team)
+{
+	int i, count[2] = { 0, 0 }, sum[2] = { 0, 0 }, low = 3, high;
+	const int own = team == TEAM_ALLIES ? 1 : 0;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (bots[i].ours && g_entities[i].client && (g_entities[i].client->sess.sessionTeam == TEAM_AXIS || g_entities[i].client->sess.sessionTeam == TEAM_ALLIES))
+		{
+			const int side = g_entities[i].client->sess.sessionTeam == TEAM_ALLIES ? 1 : 0;
+
+			count[side]++;
+			sum[side] += bots[i].level;
+		}
+	}
+	if (count[own] >= count[1 - own])
+	{
+		return pickLevel();
+	}
+	high = sscanf(botsSkill.string, "%d %d", &low, &high) == 2 ? high : low;
+	low  = MAX(1, MIN(SKILLS, low));
+	return MAX(low, MIN(MAX(low, MIN(SKILLS, high)), sum[1 - own] - sum[own]));
 }
 
 int Roster_Level(int clientNum)
@@ -126,11 +153,17 @@ weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team)
 {
 	const bg_playerclass_t *info = BG_GetPlayerClassInfo(team, class);
 	weapon_t               found[MAX_WEAPS_PER_CLASS];
-	int                    i, count = 0;
+	int                    i, count = 0, asked[2] = { WP_NONE, WP_NONE };
 
+	sscanf(botsWeapon.string, "%d %d", &asked[0], &asked[1]);
 	for (i = 0; i < MAX_WEAPS_PER_CLASS; i++)
 	{
 		const weapon_t w = info->classPrimaryWeapons[i].weapon;
+
+		if (w != WP_NONE && (w == asked[0] || w == asked[1]))
+		{
+			return w;
+		}
 
 		const qboolean heavy = GetWeaponTableData(w)->type & (WEAPON_TYPE_MG | WEAPON_TYPE_PANZER | WEAPON_TYPE_BEAM | WEAPON_TYPE_MORTAR) ? qtrue : qfalse;
 
@@ -144,7 +177,7 @@ weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team)
 	{
 		return info->classPrimaryWeapons[0].weapon;
 	}
-	return found[random() < (class == PC_SOLDIER ? 0.35f : class == PC_ENGINEER ? 0.4f : 0.7f) ? 0 : rand() % count];
+	return found[random() < (class == PC_SOLDIER ? 0.35f : class == PC_ENGINEER ? 0.4f : class == PC_COVERTOPS ? 0.45f : 0.7f) ? 0 : rand() % count];
 }
 
 void Roster_Rethink(gentity_t *ent)
@@ -202,7 +235,15 @@ static void addBot(void)
 	Info_SetValueForKey(userinfo, "rate", "25000");
 	Info_SetValueForKey(userinfo, "snaps", "20");
 	Info_SetValueForKey(userinfo, "ip", "bot");
-	Info_SetValueForKey(userinfo, LEVEL_KEY, va("%d", pickLevel()));
+	if (botsTeam.string[0])
+	{
+		team = !Q_stricmp(botsTeam.string, "axis") ? TEAM_AXIS : TEAM_ALLIES;
+	}
+	else
+	{
+		team = TeamCount(-1, TEAM_AXIS) < TeamCount(-1, TEAM_ALLIES) ? TEAM_AXIS : TEAM_ALLIES;
+	}
+	Info_SetValueForKey(userinfo, LEVEL_KEY, va("%d", levelFor(team)));
 	trap_SetUserinfo(num, userinfo);
 	reason = ClientConnect(num, qtrue, qtrue);
 	if (reason)
@@ -215,14 +256,6 @@ static void addBot(void)
 	Relay_Player(num); // the server's program hears of everyone
 
 	ent = &g_entities[num];
-	if (botsTeam.string[0])
-	{
-		team = !Q_stricmp(botsTeam.string, "axis") ? TEAM_AXIS : TEAM_ALLIES;
-	}
-	else
-	{
-		team = TeamCount(-1, TEAM_AXIS) < TeamCount(-1, TEAM_ALLIES) ? TEAM_AXIS : TEAM_ALLIES;
-	}
 	i                                 = Roster_LackingClass(ent, team);
 	ent->client->sess.latchPlayerType = i;
 	SetTeam(ent, team == TEAM_AXIS ? "red" : "blue", qtrue, Roster_PickWeapon(ent, i, team), BG_GetPlayerClassInfo(team, i)->classSecondaryWeapons[0].weapon, qtrue);

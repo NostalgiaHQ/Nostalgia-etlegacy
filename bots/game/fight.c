@@ -311,6 +311,34 @@ static qboolean lookRound(bot_t *bot, const gentity_t *ent, const vec3_t eyes, i
 	return qtrue;
 }
 
+/// Has somewhere to be: fires as it runs, and stops for a steady shot only now and then.
+static qboolean pushesOn(const bot_t *bot, int now)
+{
+	if (!bot->walk.going || (now / 900 + (int)(bot - bots)) % 4 == 0)
+	{
+		return qfalse;
+	}
+	switch (bot->task.kind)
+	{
+	case DO_BUILD:
+	case DO_BLOW:
+	case DO_DEFUSE:
+	case DO_FLAG:
+	case DO_TAKE:
+	case DO_BRING:
+	case DO_RETURN:
+	case DO_PRESS:
+	case DO_RIDE:
+	case DO_REVIVE:
+		return qtrue;
+	case DO_COVER:
+	case DO_ESCORT:
+		return bot->attacks;
+	default:
+		return qfalse;
+	}
+}
+
 qboolean Fight_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 {
 	vec3_t   eyes;
@@ -328,7 +356,7 @@ qboolean Fight_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 	if (fighting)
 	{
 		aim(bot, ent, eyes, cmd, now);
-		if (bot->dodgeSide == 0 && bot->sight[bot->enemy].sees && now >= bot->coverUntil && Skill_Get(bot->level)->care > 0.3f && Distance(ent->client->ps.origin, bot->sight[bot->enemy].at) > 650)
+		if (bot->dodgeSide == 0 && !pushesOn(bot, now) && bot->sight[bot->enemy].sees && now >= bot->coverUntil && Skill_Get(bot->level)->care > 0.3f && Distance(ent->client->ps.origin, bot->sight[bot->enemy].at) > 650)
 		{
 			cmd->upmove = -127; // stands still for the shot: down, which steadies it and makes it a smaller mark
 		}
@@ -455,7 +483,7 @@ void Fight_Dodge(bot_t *bot, const gentity_t *ent, vec3_t dir, int now)
 		VectorMA(dir, 1.3f * bot->dodgeSide, side, dir);
 		VectorNormalize(dir);
 	}
-	else if (distance > 350)
+	else if (distance > 350 && !pushesOn(bot, now))
 	{
 		VectorClear(dir); // holds still
 	}

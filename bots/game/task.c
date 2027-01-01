@@ -31,7 +31,7 @@ typedef struct
 
 const char *Task_Name(doing_t kind)
 {
-	static const char *const names[DO_KINDS] = { "nothing", "build", "blow up", "defuse", "flag", "take", "bring", "return", "ride", "cover", "guard", "revive", "heal", "supply", "mend", "hunt", "mine", "escort" };
+	static const char *const names[DO_KINDS] = { "nothing", "build", "blow up", "defuse", "flag", "take", "bring", "return", "press", "ride", "cover", "guard", "revive", "heal", "supply", "mend", "hunt", "mine", "escort" };
 
 	return names[kind];
 }
@@ -138,7 +138,7 @@ static void put(choice_t *choices, int *count, int most, const choice_t *choice)
 /// The value of an aim to this bot, before the way there is known; 0 when it is not for it.
 static float worth(const bot_t *bot, const gentity_t *ent, const objective_t *aim, doing_t *kind)
 {
-	static const int wanted[DO_KINDS] = { [DO_BUILD] = 1, [DO_BLOW] = 2, [DO_DEFUSE] = 2, [DO_FLAG] = 3, [DO_TAKE] = 3, [DO_BRING] = 1, [DO_RETURN] = 3, [DO_RIDE] = 3, [DO_COVER] = 2, [DO_GUARD] = 2 };
+	static const int wanted[DO_KINDS] = { [DO_BUILD] = 1, [DO_BLOW] = 2, [DO_DEFUSE] = 2, [DO_FLAG] = 3, [DO_TAKE] = 3, [DO_BRING] = 1, [DO_RETURN] = 3, [DO_PRESS] = 2, [DO_RIDE] = 3, [DO_COVER] = 2, [DO_GUARD] = 2 };
 	const int        class   = classOf(ent);
 	const qboolean   mine    = aim->team == teamOf(ent) ? qtrue : qfalse;
 	float            value   = aim->value;
@@ -156,17 +156,25 @@ static float worth(const bot_t *bot, const gentity_t *ent, const objective_t *ai
 	if (!mine)
 	{
 		// What the others want is ours to hold. A mine that ticks is no place to stand.
-		if (aim->kind == DO_DEFUSE || aim->kind == DO_RIDE || aim->kind == DO_RETURN)
+		if (aim->kind == DO_DEFUSE || aim->kind == DO_PRESS || aim->kind == DO_RETURN || (aim->kind == DO_RIDE && !Team_MustAttack(aim->team)))
 		{
 			return 0;
 		}
 		*kind  = DO_GUARD;
 		value *= aim->kind == DO_BUILD ? 0.45f : 0.6f;
 		value *= class == PC_SOLDIER ? 1.15f : 1;
+		if (Team_MustAttack(teamOf(ent)))
+		{
+			value *= aim->kind == DO_BUILD ? 0.2f : 0.5f; // standing about does not win it
+		}
 	}
 	else if (aim->kind == DO_BUILD || aim->kind == DO_BLOW || aim->kind == DO_DEFUSE)
 	{
-		if (class != PC_ENGINEER)
+		if (Satchel_Fits(ent, aim))
+		{
+			value *= 0.9f;
+		}
+		else if (class != PC_ENGINEER)
 		{
 			*kind  = DO_COVER;
 			value *= class == PC_MEDIC ? 0.75f : 0.65f;
@@ -186,6 +194,10 @@ static float worth(const bot_t *bot, const gentity_t *ent, const objective_t *ai
 		value *= 0.7f; // it repairs instead
 	}
 	crowd  = others(ent, *kind, aim->ent) + peopleAt(ent, *kind, aim);
+	if (*kind == DO_PRESS && crowd >= wanted[DO_PRESS])
+	{
+		return 0; // one hand is enough, and one more in case that one falls
+	}
 	most   = wanted[*kind] + (Team_IsMain(teamOf(ent), aim) && *kind == DO_BUILD ? 1 : 0) + (Team_IsMain(teamOf(ent), aim) && (*kind == DO_COVER || *kind == DO_GUARD || *kind == DO_RIDE) ? 3 : 0);
 	value *= Team_Weight(bot, ent, aim, *kind);
 	return value / (1 + 1.4f * MAX(0, crowd + 1 - most) / most + (Team_IsMain(teamOf(ent), aim) ? 0.05f : 0.15f) * crowd);
@@ -328,15 +340,19 @@ static qboolean lookout(const gentity_t *ent, const objective_t *aim, float near
 	vec3_t middle, eyes;
 	int    i, k, tries;
 
+	// A box may reach far below the street: where one can stand in it tells how high the floor is.
+	const float ground = aim->spotCount ? aim->spots[0][2] : aim->mins[2];
+
 	VectorAdd(aim->mins, aim->maxs, middle);
 	VectorScale(middle, 0.5f, middle);
+	middle[2] = MAX(middle[2], ground + 40);
 	for (tries = 0; tries < 24; tries++)
 	{
 		const float turn = random() * 2 * M_PI, away = nearest + (furthest - nearest) * random();
 		vec3_t      at, place;
 		trace_t     tr;
 
-		VectorSet(at, middle[0] + cos(turn) * away, middle[1] + sin(turn) * away, aim->mins[2] + (tries % 3) * 60);
+		VectorSet(at, middle[0] + cos(turn) * away, middle[1] + sin(turn) * away, ground + (tries % 3 - (aim->spotCount ? 1 : 0)) * 60);
 		if (!Nav_Place(botNav, at, 60, place))
 		{
 			continue;
@@ -344,9 +360,9 @@ static qboolean lookout(const gentity_t *ent, const objective_t *aim, float near
 		VectorCopy(place, eyes);
 		eyes[2] += 60;
 		trap_Trace(&tr, eyes, NULL, NULL, middle, ent->s.number, CONTENTS_SOLID);
-		if (tr.fraction < 0.8f)
+		if (tr.fraction < 0.8f && Distance(tr.endpos, middle) > Distance(aim->mins, aim->maxs) * 0.5f + 40)
 		{
-			continue;
+			continue; // a tank that fills the place hides its middle, and still is in plain sight
 		}
 		for (i = 0, k = 0; i < level.maxclients; i++)
 		{
