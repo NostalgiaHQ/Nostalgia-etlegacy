@@ -26,7 +26,7 @@ static const char *names[] =
 };
 
 /// The share of a team each class should have, by its number: soldier, medic, engineer, field ops, covert ops.
-static const float shares[NUM_PLAYER_CLASSES] = { 0.16f, 0.27f, 0.30f, 0.15f, 0.12f };
+static const float shares[NUM_PLAYER_CLASSES] = { 0.14f, 0.27f, 0.25f, 0.22f, 0.12f };
 
 void Roster_Init(void)
 {
@@ -148,6 +148,23 @@ static qboolean isSpare(const gentity_t *ent, team_t team, weapon_t weapon)
 	return qtrue;
 }
 
+/// An engineer of this side has the rifle that fires grenades.
+static qboolean carriesRifle(const gentity_t *ent, team_t team)
+{
+	int i;
+
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const gclient_t *client = &level.clients[level.sortedClients[i]];
+
+		if (client != ent->client && client->sess.sessionTeam == team && client->sess.latchPlayerType == PC_ENGINEER && GetWeaponTableData(GetWeaponTableData(client->sess.latchPlayerWeapon)->weapAlts)->type & WEAPON_TYPE_RIFLENADE)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 /// A weapon for the class. Most take the ordinary one; the odd ones make a team harder to read.
 weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team)
 {
@@ -177,7 +194,12 @@ weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team)
 	{
 		return info->classPrimaryWeapons[0].weapon;
 	}
-	return found[random() < (class == PC_SOLDIER ? 0.35f : class == PC_ENGINEER ? 0.4f : class == PC_COVERTOPS ? 0.45f : 0.7f) ? 0 : rand() % count];
+	if (class == PC_ENGINEER && count > 1)
+	{
+		return found[carriesRifle(ent, team) ? 0 : 1]; // one rifle with grenades a side, the others have more use for a submachine gun
+	}
+	// On the way to something a heavy weapon is a burden; who waits for the others makes more of it.
+	return found[random() < (class == PC_SOLDIER ? (Team_MustAttack(team) ? 0.6f : 0.4f) : class == PC_COVERTOPS ? 0.45f : 0.7f) ? 0 : rand() % count];
 }
 
 void Roster_Rethink(gentity_t *ent)

@@ -27,10 +27,14 @@
 #define PRICE    250.f   // for each who fell, as a longer way
 #define PRICIEST 2500.f
 #define MINED    3       // a mine counts as this many: where one lies there are more
+#define MINES    16      // places of each side where one went off under somebody
+#define MINEFIELD 190.f  // as wide as this is the place nobody goes to again
+#define MINES_LAST 600000 // ms: they lie there until somebody steps on them, and are laid anew
+#define MINE_PRICE 1400.f // as a longer way
 #define SHELLED  430.f   // as far as they scatter and hurt
 #define BARRAGES 4
 
-static navShun_t known[2][MOST + PLACES + BARRAGES];
+static navShun_t known[2][MOST + MINES + PLACES + BARRAGES];
 static navShun_t deadly[2][PLACES];
 static int       deadlyCount[2];
 static vec3_t    shelled[BARRAGES];
@@ -41,13 +45,41 @@ static struct
 	int time;
 	int weight;
 } falls[2][FALLS];
+static struct
+{
+	vec3_t at;
+	int time;
+} mined[2][MINES];
+static int       nextMined[2];
 static int       nextFall[2], nextLook;
 static int       knownCount[2], nextTime;
 
 void Shun_Reset(void)
 {
 	Com_Memset(falls, 0, sizeof(falls));
+	Com_Memset(mined, 0, sizeof(mined));
+	nextMined[0] = nextMined[1] = 0;
 	deadlyCount[0] = deadlyCount[1] = nextFall[0] = nextFall[1] = nextTime = 0;
+}
+
+/// Somebody stepped on a mine there: the whole side hears of it, and keeps away for long.
+static void noteMine(int side, const vec3_t feet, int now)
+{
+	int i, place = -1;
+
+	for (i = 0; i < MINES && place < 0; i++)
+	{
+		if (mined[side][i].time && Distance(mined[side][i].at, feet) < MINEFIELD * 0.6f)
+		{
+			place = i;
+		}
+	}
+	if (place < 0)
+	{
+		place = nextMined[side]++ % MINES;
+		VectorCopy(feet, mined[side][place].at);
+	}
+	mined[side][place].time = now;
 }
 
 void Shun_Fell(const gentity_t *ent, int now)
@@ -59,6 +91,10 @@ void Shun_Fell(const gentity_t *ent, int now)
 	falls[side][i].at[2] -= FEET;
 	falls[side][i].time   = now;
 	falls[side][i].weight = ent->client->lasthurt_mod == MOD_LANDMINE ? MINED : 1;
+	if (ent->client->lasthurt_mod == MOD_LANDMINE)
+	{
+		noteMine(side, falls[side][i].at, now);
+	}
 }
 
 /// The places where the most of a side fell lately.
@@ -191,6 +227,17 @@ const navShun_t *Shun_List(const gentity_t *ent, const walk_t *w, int now, int *
 	if (now < w->shunUntil)
 	{
 		known[side][(*count)++] = w->shun;
+	}
+	for (i = 0; i < MINES; i++)
+	{
+		if (mined[side][i].time && now - mined[side][i].time < MINES_LAST)
+		{
+			navShun_t *shun = &known[side][(*count)++];
+
+			VectorCopy(mined[side][i].at, shun->at);
+			shun->radius = MINEFIELD;
+			shun->dear   = MINE_PRICE;
+		}
 	}
 	if (bots[ent - g_entities].attacks)
 	{
