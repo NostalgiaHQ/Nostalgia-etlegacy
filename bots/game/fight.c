@@ -23,7 +23,8 @@
 #define FLAME_FAR   460.f // the flames reach a little farther
 #define LOOK_ROUND  900   // ms, after hearing them
 #define SHORT_ARMS  1900.f // further than this nobody is a danger at once
-#define HEAD_FAR    800.f // further than this it aims for the chest: who misses a head there hits nothing
+#define HEAD_FAR    1800.f // the best aim for the head up to this far, the others less: who misses a head far away hits nothing
+#define NECK        3.f    // below the middle of the head: what goes low still hits
 #define FINE        700.f
 #define SWITCH      1.35f // another enemy has to matter this much more to change over
 
@@ -317,13 +318,14 @@ static void aim(bot_t *bot, const gentity_t *ent, const vec3_t eyes, usercmd_t *
 
 	// Where that one must be by now, going by the last look.
 	VectorMA(sight->at, MIN(0.4f, (now - sight->seenTime) / 1000.f), sight->speed, at);
-	if (sight->sees && sight->head && ((bot->forHead && far < HEAD_FAR) || !sight->chest || other->client->ps.eFlags & EF_PRONE))
+	if (sight->sees && sight->head && ((bot->forHead && far < HEAD_FAR * skill->head) || !sight->chest || other->client->ps.eFlags & EF_PRONE))
 	{
 		vec3_t head;
 
 		headOf(other, head);
 		VectorSubtract(head, other->client->ps.origin, head);
 		VectorAdd(at, head, at);
+		at[2] -= NECK;
 	}
 	else
 	{

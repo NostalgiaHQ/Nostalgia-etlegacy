@@ -19,6 +19,7 @@
 #define ALL_OUT    0.9f    // of the side that loses when the time is up
 #define DEFENDERS  0.25f   // the side that only has to hold
 #define INVADES    900.f   // an enemy this near to an aim is there for it
+#define DECIDES    90.f    // worth this much, it ends the map or opens the way to that: somebody stays with it
 #define SEEN       8000    // ms: for so long a side knows of someone one of them saw
 #define DEFUSES    7000    // ms it takes, with getting down to it
 #define NEAR_AIM   1500.f  // here they gather
@@ -188,10 +189,49 @@ const objective_t *Team_Main(team_t team)
 	return NULL;
 }
 
+int Team_Invaders(team_t team, const objective_t *aim)
+{
+	vec3_t middle;
+	int    i, k, count = 0;
+
+	VectorAdd(aim->mins, aim->maxs, middle);
+	VectorScale(middle, 0.5f, middle);
+	for (i = 0; i < level.maxclients; i++)
+	{
+		for (k = 0; k < level.maxclients; k++)
+		{
+			const sight_t *sight = &bots[k].sight[i];
+
+			if (bots[k].ours && bots[k].alive && g_entities[k].client->sess.sessionTeam == team && sight->seenTime && level.time - sight->seenTime < SEEN && Distance(sight->at, middle) < INVADES)
+			{
+				count++;
+				break;
+			}
+		}
+	}
+	return count;
+}
+
+/// Whether none of this side are ours: then what it wants can only be guessed.
+static qboolean isGuess(team_t team)
+{
+	int i;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (bots[i].ours && g_entities[i].client && g_entities[i].client->sess.sessionTeam == team)
+		{
+			return qfalse;
+		}
+	}
+	return qtrue;
+}
+
 static void chooseMain(team_t team, int now)
 {
 	mind_t            *mind = mindOf(team);
 	const int         side  = team == TEAM_ALLIES ? 1 : 0;
+	const qboolean    guess = isGuess(team);
 	const objective_t *best = NULL;
 	float             most  = 30; // a machine gun nest is nobody's main effort
 	int               i;
@@ -236,7 +276,11 @@ static void chooseMain(team_t team, int now)
 		}
 		if (aim->ent == mind->ent && aim->kind == mind->kind)
 		{
-			value *= now - mind->since < STICKS ? 1.8f : 1.3f;
+			value *= now - mind->since < STICKS && !guess ? 1.8f : 1.3f;
+		}
+		if (guess)
+		{
+			value *= 1 + 0.4f * MIN(4, Team_Invaders(otherTeam(team), aim)); // where they are seen is what they want
 		}
 		if (value > most)
 		{
@@ -426,30 +470,6 @@ qboolean Team_Waits(const bot_t *bot, const gentity_t *ent)
 	return tr.fraction < 0.9f || away < TOO_NEAR + 200 ? qtrue : qfalse; // not where they are seen from there
 }
 
-/// How many of the other side are known to be there, by anyone of this one: they tell each other.
-static int invaders(team_t team, const objective_t *aim)
-{
-	vec3_t middle;
-	int    i, k, count = 0;
-
-	VectorAdd(aim->mins, aim->maxs, middle);
-	VectorScale(middle, 0.5f, middle);
-	for (i = 0; i < level.maxclients; i++)
-	{
-		for (k = 0; k < level.maxclients; k++)
-		{
-			const sight_t *sight = &bots[k].sight[i];
-
-			if (bots[k].ours && bots[k].alive && g_entities[k].client->sess.sessionTeam == team && sight->seenTime && level.time - sight->seenTime < SEEN && Distance(sight->at, middle) < INVADES)
-			{
-				count++;
-				break;
-			}
-		}
-	}
-	return count;
-}
-
 /// The other side's charge ticks: what it would bring down says how much that matters, and it has to be stopped in time.
 static float alarm(const gentity_t *ent, const objective_t *aim, doing_t kind)
 {
@@ -499,9 +519,10 @@ float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim
 	}
 	if (kind == DO_GUARD)
 	{
-		const int there = Team_MustAttack(team) ? 0 : invaders(team, aim);
+		const int      there = Team_MustAttack(team) ? 0 : Team_Invaders(team, aim);
+		const qboolean ends  = !Team_MustAttack(team) && (aim->kind == DO_BLOW || aim->kind == DO_TAKE) && aim->value >= DECIDES && aim->away[team == TEAM_ALLIES ? 0 : 1] >= 0 ? qtrue : qfalse;
 
-		return (aim == theirs ? 1.5f : there ? 1 : 0.7f) * (bot->attacks ? 0.5f : 1.2f) * (1 + 0.3f * MIN(4, there));
+		return (aim == theirs ? 1.5f : ends ? 1.2f : there ? 1 : 0.7f) * (bot->attacks ? 0.5f : 1.2f) * (1 + 0.3f * MIN(4, there));
 	}
 	return 1;
 }

@@ -237,7 +237,7 @@ static qboolean gun(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 	}
 	cmd->wbuttons &= ~WBUTTON_RELOAD;
 	cmd->upmove    = 0;
-	if (weapon == WP_NONE || !holds || (isSet && fabs(AngleNormalize180(yaw - heavy->gunYaw)) > GUN_ARC) || now - bot->hurtTime < 400)
+	if (weapon == WP_NONE || !holds || (isSet && fabs(AngleNormalize180(yaw - heavy->gunYaw)) > GUN_ARC) || (now - bot->hurtTime < 400 && !(bot->enemy >= 0 && bot->sight[bot->enemy].sees)))
 	{
 		// Takes the gun up first; then it can stand.
 		heavy->gunTime = now + 2500;
@@ -326,9 +326,10 @@ static qboolean tubeMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int
 	{
 		const sight_t *sight = &bot->sight[i];
 		const float   away   = Distance(sight->at, ent->client->ps.origin);
-		float         value  = Team_IsMainPlace(sight->at, 600) ? 2 : 1, yaw, pitch;
+		const qboolean mans  = g_entities[i].client && Mount_Mans(&g_entities[i]) ? qtrue : qfalse; // that one goes nowhere
+		float         value  = (Team_IsMainPlace(sight->at, 600) ? 2 : 1) + (mans ? 4 : 0), yaw, pitch;
 
-		if (!sight->seenTime || now - sight->seenTime > TUBE_NEWS || away < TUBE_NEAR || away > TUBE_FAR || !tubeView(ent, sight->at, &yaw, &pitch)
+		if (!sight->seenTime || now - sight->seenTime > (mans ? TUBE_NEWS * 4 : TUBE_NEWS) || away < TUBE_NEAR || away > TUBE_FAR || !tubeView(ent, sight->at, &yaw, &pitch)
 		    || (isSet && fabs(AngleNormalize180(yaw - heavy->gunYaw)) > TUBE_ARC))
 		{
 			continue;

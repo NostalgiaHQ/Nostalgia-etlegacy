@@ -13,7 +13,8 @@
 
 #define NEAREST 800.f  // nearer than this it is for the other weapons
 #define FURTHEST 6000.f
-#define KNOWN   4000   // ms: where they were then is where they still are
+#define KNOWN   6000   // ms: where they were then is where they still are
+#define MANNED  30000  // ms: and whoever is behind a machine gun of the map stays there
 #define TOGETHER 500.f // others this near to the mark get their share
 #define SPARES  700.f  // the shells fall this wide
 #define TOO_NEAR 650.f // an enemy this near leaves no time for it
@@ -25,14 +26,30 @@ qboolean ReadyToCallArtillery(gentity_t *ent);
 qboolean G_AvailableArtillery(gentity_t *ent);
 
 /// The game sends the shells to what is in the middle of the glasses: that has to be the ground there, under the open sky.
-static qboolean inView(const gentity_t *ent, const vec3_t at)
+static qboolean inView(const gentity_t *ent, const vec3_t at, float off)
 {
 	vec3_t  eyes;
 	trace_t tr;
 
 	See_Eyes(ent, eyes);
 	trap_Trace(&tr, eyes, NULL, NULL, at, ent->s.number, MASK_SHOT);
-	return Distance(tr.endpos, at) < 120 && Throw_OpenAbove(at) ? qtrue : qfalse;
+	return Distance(tr.endpos, at) < off && Throw_OpenAbove(at) ? qtrue : qfalse;
+}
+
+/// The newest word of somebody, its own or a comrade's: they tell a field ops where shells are wanted.
+static const sight_t *lastSight(const bot_t *bot, const gentity_t *ent, int num)
+{
+	const sight_t *newest = &bot->sight[num];
+	int           i;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (bots[i].ours && bots[i].alive && g_entities[i].client->sess.sessionTeam == ent->client->sess.sessionTeam && bots[i].sight[num].seenTime > newest->seenTime)
+		{
+			newest = &bots[i].sight[num];
+		}
+	}
+	return newest;
 }
 
 static qboolean findMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int now)
@@ -42,22 +59,25 @@ static qboolean findMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int
 
 	for (i = 0; i < level.maxclients; i++)
 	{
-		const sight_t *sight = &bot->sight[i];
+		const sight_t *sight = lastSight(bot, ent, i);
 		const float   away   = Distance(sight->at, ent->client->ps.origin);
-		float         value  = (Team_IsMainPlace(sight->at, 600) ? 2 : 1) + (Mount_Mans(&g_entities[i]) ? 2 : 0); // that one goes nowhere
+		const qboolean mans  = g_entities[i].client && Mount_Mans(&g_entities[i]) ? qtrue : qfalse;
+		float         value  = (Team_IsMainPlace(sight->at, 600) ? 2 : 1) + (mans ? 4 : 0);
 		vec3_t        at;
 
-		if (!sight->seenTime || now - sight->seenTime > KNOWN || away < NEAREST || away > FURTHEST)
+		if (!sight->seenTime || now - sight->seenTime > (mans ? MANNED : KNOWN) || away < NEAREST || away > FURTHEST)
 		{
 			continue;
 		}
 		for (k = 0; k < level.maxclients; k++)
 		{
-			value += k != i && bot->sight[k].seenTime && now - bot->sight[k].seenTime < KNOWN && Distance(bot->sight[k].at, sight->at) < TOGETHER ? 1 : 0;
+			const sight_t *near = lastSight(bot, ent, k);
+
+			value += k != i && near->seenTime && now - near->seenTime < KNOWN && Distance(near->at, sight->at) < TOGETHER ? 1 : 0;
 		}
 		VectorCopy(sight->at, at);
-		at[2] += 4 - FEET;
-		if (value > most && inView(ent, at) && Throw_Spares(ent, at, SPARES))
+		at[2] += mans ? 0 : 4 - FEET; // the parapet hides that one's feet
+		if (value > most && inView(ent, at, mans ? 220 : 120) && Throw_Spares(ent, at, SPARES))
 		{
 			most = value;
 			VectorCopy(at, out);

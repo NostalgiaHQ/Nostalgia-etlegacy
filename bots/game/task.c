@@ -17,6 +17,7 @@
 #define TRIED     5      // looks for a way to this many of the best things
 #define LOW_AMMO  0.35f  // of what a player carries at most
 #define LEAVES    7000   // ms before its own charge goes off
+#define LIES      40000  // ms a machine gunner keeps the place where it lies
 #define STAY      9000   // stands guard for about this long (ms), then thinks again
 
 typedef struct
@@ -211,6 +212,10 @@ static float worth(const bot_t *bot, const gentity_t *ent, const objective_t *ai
 		crowd = stick && Team_IsMain(teamOf(ent), aim) ? 0 : crowd; // the more the better
 	}
 	most   = wanted[*kind] + (Team_IsMain(teamOf(ent), aim) && *kind == DO_BUILD ? 1 : 0) + (Team_IsMain(teamOf(ent), aim) && (*kind == DO_COVER || *kind == DO_GUARD || *kind == DO_RIDE) ? 3 : 0);
+	if (*kind == DO_GUARD && !Team_MustAttack(teamOf(ent)) && !Team_IsMain(teamOf(ent), aim))
+	{
+		most += MIN(3, Team_Invaders(teamOf(ent), aim)); // as many as come for it
+	}
 	value *= Team_Weight(bot, ent, aim, *kind);
 	return value / (1 + 1.4f * MAX(0, crowd + 1 - most) / most + (Team_IsMain(teamOf(ent), aim) ? 0.05f : 0.15f) * crowd);
 }
@@ -354,9 +359,9 @@ static void addNeeds(const bot_t *bot, const gentity_t *ent, choice_t *choices, 
 		Com_Memset(&choice, 0, sizeof(choice));
 		choice.kind  = DO_MINE;
 		choice.exact = qtrue;
-		choice.value = 95 * skill->care;
+		choice.value = (bot->enemy < 0 ? 150 : 60) * skill->care;
 		VectorCopy(bot->task.at, choice.at);
-		if (bot->task.kind == DO_MINE || (random() < 0.4f && Mine_Choose(ent, choice.at)))
+		if (bot->task.kind == DO_MINE || (random() < 0.8f && Mine_Choose(ent, choice.at)))
 		{
 			put(choices, count, most, &choice);
 		}
@@ -546,7 +551,7 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 			{
 				const gentity_t *stick = ticking(ent, choice->aim);
 
-				if (bot->task.kind == choice->kind && bot->task.ent == choice->ent && now < bot->task.since + STAY * 2 && !(stick && bot->task.since < stick->s.effect1Time))
+				if (bot->task.kind == choice->kind && bot->task.ent == choice->ent && now < bot->task.since + (GetWeaponTableData(ent->client->ps.weapon)->type & WEAPON_TYPE_SET ? LIES : STAY * 2) && !(stick && bot->task.since < stick->s.effect1Time))
 				{
 					VectorCopy(bot->task.at, at);
 				}

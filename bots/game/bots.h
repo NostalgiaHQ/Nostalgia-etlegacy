@@ -419,6 +419,9 @@ qboolean Team_IsMainPlace(const vec3_t at, float radius);
 float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim, doing_t kind);
 /// It should wait here for the others.
 qboolean Team_Waits(const bot_t *bot, const gentity_t *ent);
+
+/// How many of the other side are known to be there, by anyone of this one: they tell each other.
+int Team_Invaders(team_t team, const objective_t *aim);
 /// The taste its group has in ways.
 unsigned Team_Way(const bot_t *bot, const gentity_t *ent);
 /// A class the side can't do without and lacks, or -1.

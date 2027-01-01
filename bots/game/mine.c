@@ -92,9 +92,10 @@ qboolean Mine_Choose(const gentity_t *ent, vec3_t out)
 
 	for (i = 0; i < aimCount; i++)
 	{
-		if (aims[i].team != team && aims[i].spotCount && aims[i].value > 30 && aims[i].kind != DO_DEFUSE && aims[i].kind != DO_RIDE && rand() % ++count == 0)
+		if (aims[i].team != team && aims[i].spotCount && aims[i].value > 30 && aims[i].kind != DO_DEFUSE && aims[i].kind != DO_RIDE)
 		{
-			aim = &aims[i];
+			count += (int)aims[i].value; // the more it matters, the likelier
+			aim    = rand() % count < (int)aims[i].value ? &aims[i] : aim;
 		}
 	}
 	if (!aim || !Team_Start(team == TEAM_AXIS ? TEAM_ALLIES : TEAM_AXIS, start))

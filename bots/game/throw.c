@@ -29,6 +29,7 @@
 #define RIFLE_NEAR  420.f
 #define RIFLE_FAR   2200.f
 #define RIFLE_SPEED 2000.f
+#define RIFLE_LEAD  0.5f   // seconds from the thought to the shot, and what people turn off their way
 #define RIFLE_ARMED 0.75f  // seconds; the first thing it touches after that sets it off
 #define RUNS        300.f  // units a second
 #define SOON        4.5f   // seconds from the thought to the blast
@@ -222,9 +223,13 @@ static qboolean findMark(const bot_t *bot, const gentity_t *ent, qboolean rifle,
 				near++;
 			}
 		}
-		if ((!sight->sees && ago > 400 && ago < 4000) || (near && ago < 2000) || (rifle && sight->sees && away > 600))
+		if ((!sight->sees && ago > 400 && ago < 4000) || (near && ago < 2000) || (rifle && sight->sees && away > RIFLE_NEAR))
 		{
 			VectorCopy(sight->at, out);
+			if (rifle && sight->sees)
+			{
+				VectorMA(out, RIFLE_LEAD + away / RIFLE_SPEED, sight->speed, out); // where he runs to
+			}
 			out[2] -= FEET;
 			if (spares(ent, out, SPARED))
 			{

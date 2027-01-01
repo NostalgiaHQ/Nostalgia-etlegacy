@@ -11,7 +11,7 @@
  */
 #include "bots.h"
 
-#define GUN_FAR     4200.f // it can hold what is this near
+#define GUN_FAR     6000.f // it can hold what is this near: its bullets lose nothing on the way
 #define GUN_WALK    1500.f // nobody goes further for one
 #define GUN_WORTH   5000.f // but for one that commands what the other side is after
 #define GUN_CLOSE   180.f  // who comes this near has got past it
