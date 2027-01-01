@@ -249,6 +249,10 @@ static void addNeeds(const bot_t *bot, const gentity_t *ent, choice_t *choices, 
 		{
 			choice.kind  = DO_REVIVE;
 			choice.value = (60 + 90 * skill->team) * (distance < 1000 ? 1 : 0.6f) * (mate->r.svFlags & SVF_BOT ? 1 : 1.3f);
+			if (bot->task.kind == DO_REVIVE && bot->task.ent == num)
+			{
+				choice.value *= distance < 400 ? 2.5f : 1.5f; // half way there is no time for anybody's scratches
+			}
 		}
 		else if (class == PC_MEDIC && mate->health > 0 && healthShare(mate) < (asks == CALL_MEDIC ? 0.95f : 0.7f) && Act_Charged(ent, WP_MEDKIT) && (distance < 1100 || helps))
 		{
