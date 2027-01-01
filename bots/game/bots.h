@@ -21,6 +21,7 @@ int trap_BotGetServerCommand(int clientNum, char *message, int size);
 void trap_BotUserCommand(int clientNum, usercmd_t *ucmd);
 
 #define WALK_CORNERS 64
+#define LISTED       70.f  ///< in the map's own list of objectives, which every player can read
 #define FEET 24.f ///< the game's origin is this far above a player's feet
 
 /// A drop, a jump or a ladder, while a bot is on it.
@@ -170,6 +171,8 @@ typedef struct
 	int fuse;        ///< lets go when this much is left of it (ms)
 	int since;
 	qboolean held;   ///< the pin is out
+	qboolean aside;  ///< a comrade came in the way: it goes somewhere else
+	vec3_t at;       ///< where it should come to rest
 	int nextTime;
 } toss_t;
 
@@ -250,6 +253,10 @@ qboolean Walk_Think(bot_t *bot, gentity_t *ent, qboolean fighting, usercmd_t *cm
 
 /// Finds the mines each side knows of. Once for all bots; it does little most of the time.
 void Shun_Update(int now);
+/// Another match.
+void Shun_Reset(void);
+/// This one has just died: where many do, the others stop going.
+void Shun_Fell(const gentity_t *ent, int now);
 /// The places this one keeps away from. The list is good until the next call.
 const navShun_t *Shun_List(const gentity_t *ent, const walk_t *w, int now, int *count);
 
@@ -274,6 +281,8 @@ qboolean Fight_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now);
 void Fight_Dodge(bot_t *bot, const gentity_t *ent, vec3_t dir, int now);
 /// The best weapon it has for a distance.
 weapon_t Fight_Weapon(const gentity_t *ent, float distance);
+/// What to have in hand on the way: the heavy weapons slow one down, and nobody gets over a wall with one.
+weapon_t Fight_ToRun(const bot_t *bot, const gentity_t *ent, int now);
 /// Rounds in the weapon, and rounds left for it.
 int Fight_Clip(const gentity_t *ent, weapon_t weapon);
 int Fight_Ammo(const gentity_t *ent, weapon_t weapon);
@@ -310,6 +319,16 @@ gentity_t *Mine_ToArm(const bot_t *bot, const gentity_t *ent);
 void Aims_Update(int now);
 /// It is about a vehicle that has come some way already.
 qboolean Aims_OnTheMove(const objective_t *aim);
+/// This vehicle has got further a moment ago.
+qboolean Aims_Advances(const objective_t *aim, int now);
+/// Another vehicle of its side set out before this one and is not where it has to be.
+qboolean Aims_HasToWait(const objective_t *aim);
+/// This vehicle has come to something that its side has to blow up first.
+qboolean Aims_Blocked(const objective_t *aim);
+/// It is about riding a vehicle, or repairing it.
+qboolean Aims_IsVehicle(const objective_t *aim);
+/// What is to be blown up stands in a vehicle's way.
+qboolean Aims_OpensWay(const objective_t *aim);
 /// Somebody has just used this switch: nobody needs to for a while.
 void Aims_Pressed(int ent, int now);
 /// Another match.
@@ -326,6 +345,8 @@ qboolean Task_Holds(const bot_t *bot, const gentity_t *ent);
 qboolean Task_Awaited(int num);
 /// Does it, once there. Returns qtrue while the hands or the eyes are busy with it.
 qboolean Act_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now);
+/// Has its hands on what matters, and goes on with it although somebody shoots.
+qboolean Act_Presses(const bot_t *bot, const gentity_t *ent);
 /// Near enough to begin, although it has not reached the exact place yet.
 qboolean Act_Early(const bot_t *bot, const gentity_t *ent);
 /// The player's box touches this one.

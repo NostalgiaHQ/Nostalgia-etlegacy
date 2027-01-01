@@ -51,7 +51,8 @@ static qboolean soft(const vec3_t feet)
 
 qboolean Mine_Wanted(const bot_t *bot, const gentity_t *ent)
 {
-	return ent->client->sess.playerType == PC_ENGINEER && Skill_Get(bot->level)->care > 0.3f && Act_Charged(ent, WP_LANDMINE)
+	// Who has to attack keeps the charge for dynamite, and its own way free.
+	return ent->client->sess.playerType == PC_ENGINEER && !Team_MustAttack(ent->client->sess.sessionTeam) && Skill_Get(bot->level)->care > 0.3f && Act_Charged(ent, WP_LANDMINE)
 	       && G_CountTeamLandmines(ent->client->sess.sessionTeam) < team_maxLandmines.integer - 1 ? qtrue : qfalse;
 }
 

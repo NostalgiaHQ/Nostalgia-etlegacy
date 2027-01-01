@@ -8,7 +8,8 @@
 /**
  * @file shun.c
  * @brief Where not to walk: mines a side knows of, which are its own and the enemy's that were spotted, and the spot where a
- * bot has just hung. A mine goes off under anybody, its own side too.
+ * bot has just hung. A mine goes off under anybody, its own side too. And where many of a side fell lately: those who attack
+ * then take another way, if there is one, and come back to the first when the other costs as much.
  */
 #include "bots.h"
 
@@ -17,8 +18,80 @@
 #define MINE   76.f  // the game looks for feet this near (LANDMINE_TRIGGER_DIST), and a player is 18 wide each way
 #define DEAR   900.f
 
-static navShun_t known[2][MOST];
+#define FALLS    32      // of each side, the last ones
+#define RECENT   90000   // ms
+#define LOOKS    2000
+#define PLACES   6
+#define PLACE    200.f   // as wide as this
+#define WARNED   3       // that many have to fall there first
+#define PRICE    250.f   // for each who fell, as a longer way
+#define PRICIEST 2500.f
+
+static navShun_t known[2][MOST + PLACES];
+static navShun_t deadly[2][PLACES];
+static int       deadlyCount[2];
+static struct
+{
+	vec3_t at;
+	int time;
+} falls[2][FALLS];
+static int       nextFall[2], nextLook;
 static int       knownCount[2], nextTime;
+
+void Shun_Reset(void)
+{
+	Com_Memset(falls, 0, sizeof(falls));
+	deadlyCount[0] = deadlyCount[1] = nextFall[0] = nextFall[1] = nextTime = 0;
+}
+
+void Shun_Fell(const gentity_t *ent, int now)
+{
+	const int side = ent->client->sess.sessionTeam == TEAM_ALLIES ? 1 : 0;
+	const int i    = nextFall[side]++ % FALLS;
+
+	VectorCopy(ent->client->ps.origin, falls[side][i].at);
+	falls[side][i].at[2] -= FEET;
+	falls[side][i].time   = now;
+}
+
+/// The places where the most of a side fell lately.
+static void findDeadly(int side, int now)
+{
+	qboolean taken[FALLS] = { qfalse };
+	int      i, k;
+
+	for (deadlyCount[side] = 0; deadlyCount[side] < PLACES; deadlyCount[side]++)
+	{
+		navShun_t *place = &deadly[side][deadlyCount[side]];
+		int       most   = 0, best = 0;
+
+		for (i = 0; i < FALLS; i++)
+		{
+			int count = 0;
+
+			for (k = 0; k < FALLS && falls[side][i].time && !taken[i]; k++)
+			{
+				count += falls[side][k].time && !taken[k] && now - falls[side][k].time < RECENT && Distance(falls[side][k].at, falls[side][i].at) < PLACE ? 1 : 0;
+			}
+			if (count > most)
+			{
+				most = count;
+				best = i;
+			}
+		}
+		if (most < WARNED)
+		{
+			return;
+		}
+		VectorCopy(falls[side][best].at, place->at);
+		place->radius = PLACE;
+		place->dear   = MIN(PRICIEST, most * PRICE);
+		for (k = 0; k < FALLS; k++)
+		{
+			taken[k] = taken[k] || Distance(falls[side][k].at, place->at) < PLACE ? qtrue : qfalse;
+		}
+	}
+}
 
 void Shun_Update(int now)
 {
@@ -30,6 +103,12 @@ void Shun_Update(int now)
 	}
 	nextTime      = now + EVERY;
 	knownCount[0] = knownCount[1] = 0;
+	if (now >= nextLook || nextLook - now > LOOKS)
+	{
+		nextLook = now + LOOKS;
+		findDeadly(0, now);
+		findDeadly(1, now);
+	}
 	for (i = MAX_CLIENTS; i < level.num_entities; i++)
 	{
 		const gentity_t *ent = &g_entities[i];
@@ -62,6 +141,11 @@ const navShun_t *Shun_List(const gentity_t *ent, const walk_t *w, int now, int *
 	if (now < w->shunUntil)
 	{
 		known[side][(*count)++] = w->shun;
+	}
+	if (bots[ent - g_entities].attacks)
+	{
+		Com_Memcpy(&known[side][*count], deadly[side], sizeof(navShun_t) * deadlyCount[side]);
+		*count += deadlyCount[side];
 	}
 	return known[side];
 }

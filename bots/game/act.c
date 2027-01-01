@@ -11,6 +11,8 @@
  */
 #include "bots.h"
 
+#define PRESSED 300.f // an enemy this near has to be dealt with first
+#define BESIDE  500.f
 #define REACH 46.f // from the eyes of someone crouched, to dynamite on the floor or a comrade who lies there
 
 qboolean Act_Within(const gentity_t *ent, const vec3_t mins, const vec3_t maxs)
@@ -414,6 +416,40 @@ static qboolean watch(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now)
 		cmd->upmove = -127; // a smaller mark
 	}
 	return qtrue;
+}
+
+qboolean Act_Presses(const bot_t *bot, const gentity_t *ent)
+{
+	const task_t *task = &bot->task;
+	int          i;
+
+	if (bot->walk.going || (task->kind != DO_BLOW && task->kind != DO_DEFUSE && task->kind != DO_BUILD && task->kind != DO_PRESS))
+	{
+		return qfalse;
+	}
+	if (task->kind != DO_DEFUSE && !Act_Within(ent, task->mins, task->maxs))
+	{
+		return qfalse;
+	}
+	if ((task->kind == DO_BUILD && task->stage == 1) || (task->kind == DO_BLOW && !Act_Charged(ent, WP_DYNAMITE) && !Act_Dynamite(task->mins, task->maxs, ent->client->sess.sessionTeam, qfalse)))
+	{
+		return qfalse; // nothing to do but wait
+	}
+	if (bot->enemy < 0 || !bot->sight[bot->enemy].sees || Distance(bot->sight[bot->enemy].at, ent->client->ps.origin) > PRESSED)
+	{
+		return qtrue;
+	}
+	// Face to face it is only for who has somebody beside it to do the shooting.
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const gentity_t *mate = &g_entities[level.sortedClients[i]];
+
+		if (mate != ent && mate->health > 0 && mate->client->sess.sessionTeam == ent->client->sess.sessionTeam && Distance(mate->client->ps.origin, ent->client->ps.origin) < BESIDE)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
 }
 
 qboolean Act_Early(const bot_t *bot, const gentity_t *ent)

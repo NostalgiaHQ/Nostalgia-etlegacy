@@ -47,6 +47,8 @@ typedef struct
 	int face;      ///< ladders: the direction to look in to hold on, in degrees
 } navCorner_t;
 
+#define NAV_WIDE 100.f ///< a place to shun that is wider costs by how far one goes through it, not once for each step
+
 /// A round place one would rather not walk over: a mine, or a spot where one hung before.
 typedef struct
 {

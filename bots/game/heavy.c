@@ -78,6 +78,45 @@ static qboolean rocketAt(const bot_t *bot, const gentity_t *ent, int num, int wa
 	return mateNear(ent, tr.endpos, ROCKET_SPARES) ? qfalse : qtrue;
 }
 
+/// This way nothing stands close before the tube, and no comrade where the rocket ends.
+static qboolean pathClear(const gentity_t *ent, float yaw, float pitch)
+{
+	static const vec3_t mins = { -14, -14, -10 }, maxs = { 14, 14, 10 };
+	const vec3_t        angles = { pitch, yaw, 0 };
+	vec3_t              eyes, way, to;
+	trace_t             tr;
+
+	See_Eyes(ent, eyes);
+	AngleVectors(angles, way, NULL, NULL);
+	VectorMA(eyes, ROCKET_FAR, way, to);
+	trap_Trace(&tr, eyes, mins, maxs, to, ent->s.number, MASK_MISSILESHOT);
+	return Distance(eyes, tr.endpos) > ROCKET_NEAR && !mateNear(ent, tr.endpos, ROCKET_SPARES) ? qtrue : qfalse;
+}
+
+/// Once the trigger is pulled the game fires, whatever the hand does then: when a comrade has come before it, points it to
+/// where it hurts none of them.
+static void pointAside(bot_t *bot, const gentity_t *ent)
+{
+	static const float turns[] = { 0, 20, -20, 45, -45, 80, -80, 130, -130, 180 };
+	int                i, k;
+
+	for (i = 0; i < ARRAY_LEN(turns); i++)
+	{
+		for (k = 0; k < 2; k++)
+		{
+			const float yaw = AngleNormalize180(bot->look.yaw + turns[i]), pitch = k ? -50 : -10;
+
+			if (pathClear(ent, yaw, pitch))
+			{
+				bot->look.wantYaw   = yaw;
+				bot->look.wantPitch = pitch;
+				bot->look.haste     = 1;
+				return;
+			}
+		}
+	}
+}
+
 /// Fires a rocket when one is of use. Returns qtrue while it is at it.
 static qboolean rocket(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 {
@@ -113,22 +152,37 @@ static qboolean rocket(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now
 	cmd->weapon    = heavy->rocket;
 	cmd->wbuttons &= ~WBUTTON_RELOAD;
 	cmd->buttons  &= ~BUTTON_ATTACK;
-	if (!rocketAt(bot, ent, heavy->mark, heavy->fired ? MAX(0, ROCKET_SPIN - (now - heavy->fired)) : ROCKET_SPIN, at))
+	if (!heavy->fired)
 	{
-		if (!heavy->fired || mateNear(ent, bot->sight[heavy->mark].at, ROCKET_SPARES))
+		if (!rocketAt(bot, ent, heavy->mark, ROCKET_SPIN, at))
 		{
-			heavy->fired = 0; // lets go of the trigger: the shot is off
 			return qtrue;
 		}
+		Look_At(&bot->look, eyes, at, 1);
+		bot->look.wantYaw   += heavy->off[0];
+		bot->look.wantPitch += heavy->off[1];
+		if (ent->client->ps.weapon != heavy->rocket || Look_Off(&bot->look, eyes, at) >= 4 + skill->error || !pathClear(ent, bot->look.yaw, bot->look.pitch))
+		{
+			return qtrue;
+		}
+		heavy->fired = now;
 	}
-	Look_At(&bot->look, eyes, at, 1);
-	bot->look.wantYaw   += heavy->off[0];
-	bot->look.wantPitch += heavy->off[1];
-	if (ent->client->ps.weapon == heavy->rocket && (heavy->fired || Look_Off(&bot->look, eyes, at) < 4 + skill->error))
+	else if (!pathClear(ent, bot->look.yaw, bot->look.pitch))
 	{
-		heavy->fired  = heavy->fired ? heavy->fired : now;
-		cmd->buttons |= BUTTON_ATTACK;
+		pointAside(bot, ent); // somebody ran before it
 	}
+	else if (rocketAt(bot, ent, heavy->mark, MAX(0, ROCKET_SPIN - (now - heavy->fired)), at))
+	{
+		Look_At(&bot->look, eyes, at, 1);
+		bot->look.wantYaw   += heavy->off[0];
+		bot->look.wantPitch += heavy->off[1];
+	}
+	else
+	{
+		bot->look.wantYaw   = bot->look.yaw; // he is gone: holds it where it points
+		bot->look.wantPitch = bot->look.pitch;
+	}
+	cmd->buttons |= BUTTON_ATTACK;
 	return qtrue;
 }
 

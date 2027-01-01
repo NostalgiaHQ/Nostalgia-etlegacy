@@ -37,6 +37,26 @@ int Fight_Held(const gentity_t *ent, weapon_t weapon)
 	return ent->client->ps.ammo[GetWeaponTableData(weapon)->ammoIndex] + ent->client->ps.ammoclip[GetWeaponTableData(weapon)->clipIndex];
 }
 
+weapon_t Fight_ToRun(const bot_t *bot, const gentity_t *ent, int now)
+{
+	const weapon_t held = ent->client->ps.weapon;
+	int            w;
+
+	if (!bot->walk.going || GetWeaponTableData(held)->skillBased != SK_HEAVY_WEAPONS || (GetWeaponTableData(held)->type & WEAPON_TYPE_SET) || (ent->client->ps.eFlags & EF_PRONE)
+	    || ent->client->ps.weaponDelay || (bot->enemy >= 0 && now - bot->sight[bot->enemy].seenTime < 1500))
+	{
+		return held;
+	}
+	for (w = WP_NONE + 1; w < WP_NUM_WEAPONS; w++)
+	{
+		if (COM_BitCheck(ent->client->ps.weapons, w) && GetWeaponTableData(w)->skillBased != SK_HEAVY_WEAPONS && (GetWeaponTableData(w)->type & (WEAPON_TYPE_PISTOL | WEAPON_TYPE_SMG)) && Fight_Held(ent, w) > 0)
+		{
+			return w;
+		}
+	}
+	return held;
+}
+
 weapon_t Fight_Weapon(const gentity_t *ent, float distance)
 {
 	weapon_t best = WP_NONE;
@@ -103,6 +123,10 @@ static float threat(const bot_t *bot, const gentity_t *ent, int num, int now)
 	if (other->health < 50)
 	{
 		value *= 1.2f;
+	}
+	if ((bot->task.kind == DO_COVER || bot->task.kind == DO_GUARD) && (other->client->ps.weapon == WP_PLIERS || other->client->ps.weapon == WP_DYNAMITE) && Act_Within(other, bot->task.mins, bot->task.maxs))
+	{
+		value *= 2.5f; // has his hands on what this one is there for
 	}
 	return num == bot->enemy ? value * SWITCH : value;
 }

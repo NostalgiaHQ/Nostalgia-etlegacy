@@ -16,6 +16,7 @@
 #define KEEP      1.3f   // what it does already counts this much more
 #define TRIED     5      // looks for a way to this many of the best things
 #define LOW_AMMO  0.35f  // of what a player carries at most
+#define LEAVES    7000   // ms before its own charge goes off
 #define STAY      9000   // stands guard for about this long (ms), then thinks again
 
 typedef struct
@@ -198,6 +199,16 @@ static float worth(const bot_t *bot, const gentity_t *ent, const objective_t *ai
 	{
 		return 0; // one hand is enough, and one more in case that one falls
 	}
+	if (*kind == DO_COVER && aim->kind == DO_BLOW)
+	{
+		const gentity_t *stick = Act_Dynamite(aim->mins, aim->maxs, teamOf(ent), qtrue);
+
+		if (stick && stick->nextthink - level.time < LEAVES)
+		{
+			return 0; // nobody can stop it any more: away from there
+		}
+		crowd = stick && Team_IsMain(teamOf(ent), aim) ? 0 : crowd; // the more the better
+	}
 	most   = wanted[*kind] + (Team_IsMain(teamOf(ent), aim) && *kind == DO_BUILD ? 1 : 0) + (Team_IsMain(teamOf(ent), aim) && (*kind == DO_COVER || *kind == DO_GUARD || *kind == DO_RIDE) ? 3 : 0);
 	value *= Team_Weight(bot, ent, aim, *kind);
 	return value / (1 + 1.4f * MAX(0, crowd + 1 - most) / most + (Team_IsMain(teamOf(ent), aim) ? 0.05f : 0.15f) * crowd);
@@ -334,6 +345,12 @@ static void addNeeds(const bot_t *bot, const gentity_t *ent, choice_t *choices, 
 	}
 }
 
+/// Its own side's charge that ticks there. NULL for none.
+static const gentity_t *ticking(const gentity_t *ent, const objective_t *aim)
+{
+	return aim->kind == DO_BLOW && aim->team == teamOf(ent) ? Act_Dynamite(aim->mins, aim->maxs, aim->team, qtrue) : NULL;
+}
+
 /// A place from which one sees the aim without standing on it, and that nobody has taken.
 static qboolean lookout(const gentity_t *ent, const objective_t *aim, float nearest, float furthest, vec3_t out)
 {
@@ -343,9 +360,16 @@ static qboolean lookout(const gentity_t *ent, const objective_t *aim, float near
 	// A box may reach far below the street: where one can stand in it tells how high the floor is.
 	const float ground = aim->spotCount ? aim->spots[0][2] : aim->mins[2];
 
+	const gentity_t *stick = ticking(ent, aim);
+
 	VectorAdd(aim->mins, aim->maxs, middle);
 	VectorScale(middle, 0.5f, middle);
 	middle[2] = MAX(middle[2], ground + 40);
+	if (stick)
+	{
+		VectorCopy(stick->r.currentOrigin, middle); // whoever kneels there has to be in plain sight
+		middle[2] += 24;
+	}
 	for (tries = 0; tries < 24; tries++)
 	{
 		const float turn = random() * 2 * M_PI, away = nearest + (furthest - nearest) * random();
@@ -481,11 +505,13 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 			}
 			else if (choice->kind == DO_COVER || choice->kind == DO_GUARD)
 			{
-				if (bot->task.kind == choice->kind && bot->task.ent == choice->ent && now < bot->task.since + STAY * 2)
+				const gentity_t *stick = ticking(ent, choice->aim);
+
+				if (bot->task.kind == choice->kind && bot->task.ent == choice->ent && now < bot->task.since + STAY * 2 && !(stick && bot->task.since < stick->s.effect1Time))
 				{
 					VectorCopy(bot->task.at, at);
 				}
-				else if (!lookout(ent, choice->aim, choice->kind == DO_COVER ? 90 : 140, choice->kind == DO_COVER ? 420 : 750, at))
+				else if (!(stick && lookout(ent, choice->aim, 280, 650, at)) && !lookout(ent, choice->aim, choice->kind == DO_COVER ? 90 : 140, choice->kind == DO_COVER ? 420 : 750, at))
 				{
 					continue;
 				}
@@ -550,6 +576,17 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 			{
 				VectorCopy(choice->aim->from[teamOf(ent) == TEAM_AXIS ? 1 : 0], task->watch); // where they come from
 				task->watch[2] += 50;
+			}
+			if (task->kind == DO_COVER)
+			{
+				const gentity_t *stick = ticking(ent, choice->aim);
+
+				if (stick)
+				{
+					task->since = MAX(task->since, stick->s.effect1Time); // has a place for it now
+					VectorCopy(stick->r.currentOrigin, task->watch); // that is where they have to go
+					task->watch[2] += 24;
+				}
 			}
 		}
 		else

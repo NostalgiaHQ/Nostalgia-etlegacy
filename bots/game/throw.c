@@ -28,6 +28,8 @@
 #define RIFLE_FAR   2200.f
 #define RIFLE_SPEED 2000.f
 #define RIFLE_ARMED 0.75f  // seconds; the first thing it touches after that sets it off
+#define RUNS        300.f  // units a second
+#define SOON        4.5f   // seconds from the thought to the blast
 #define HOLD_LONGEST 6000  // ms for the whole throw, else something went wrong
 
 /// Where throws came to nothing, for the report.
@@ -133,6 +135,35 @@ static qboolean reaches(const vec3_t from, const vec3_t feet)
 	return tr.fraction == 1.f ? qtrue : qfalse;
 }
 
+/// Is this near to a place by about the time something goes off there, by the way it is on. Before that it may run past.
+static qboolean passes(const gentity_t *other, const walk_t *w, const vec3_t at, float radius)
+{
+	float  left = RUNS * SOON, early = RUNS * SOON / 3;
+	vec3_t from;
+	int    i;
+
+	VectorCopy(other->client->ps.origin, from);
+	for (i = w->next; i < w->count && left > 0; i++)
+	{
+		vec3_t way, near;
+		float  length, along;
+
+		VectorSubtract(w->corners[i].at, from, way);
+		length = VectorNormalize(way);
+		VectorSubtract(at, from, near);
+		along = Com_Clamp(MIN(length, MAX(0, early)), MIN(length, left), DotProduct(near, way));
+		VectorMA(from, along, way, near);
+		if ((length >= early || i == w->count - 1) && Distance(near, at) < radius)
+		{
+			return qtrue;
+		}
+		left  -= length;
+		early -= length;
+		VectorCopy(w->corners[i].at, from);
+	}
+	return qfalse;
+}
+
 /// Nobody of its own side is near there, or will be by the time it goes off.
 static qboolean spares(const gentity_t *ent, const vec3_t at, float radius)
 {
@@ -158,7 +189,7 @@ static qboolean spares(const gentity_t *ent, const vec3_t at, float radius)
 				return qfalse;
 			}
 		}
-		if (mate->ours && other != ent && mate->walk.going && Distance(mate->walk.goal, at) < radius && Distance(other->client->ps.origin, at) < 1100)
+		if (mate->ours && other != ent && mate->walk.going && passes(other, &mate->walk, at, radius))
 		{
 			return qfalse;
 		}
@@ -327,8 +358,38 @@ static qboolean plan(bot_t *bot, const gentity_t *ent, weapon_t weapon, const ve
 	toss->pitch += crandom() * skill->error * (isRifle(weapon) ? 0.15f : 0.5f);
 	toss->weapon = weapon;
 	toss->since  = now;
-	toss->held   = qfalse;
+	toss->held   = toss->aside = qfalse;
+	VectorCopy(mark, toss->at);
 	return qtrue;
+}
+
+/// With the pin out it has to go somewhere: where it hurts none of its own, with the least turning round.
+static void throwAside(bot_t *bot, const gentity_t *ent)
+{
+	vec3_t eyes, lands;
+	float  best = 1e9f, seconds;
+	int    i, k;
+
+	bot->toss.aside = qtrue;
+	See_Eyes(ent, eyes);
+	for (i = 0; i < 8; i++)
+	{
+		const float yaw = AngleNormalize180(bot->look.yaw + i * 45);
+
+		for (k = 0; k < 2; k++)
+		{
+			const float pitch = k ? 5 : -25, turn = fabs(AngleNormalize180(yaw - bot->look.yaw)) + k;
+
+			if (turn < best && follow(ent, qfalse, eyes, yaw, pitch, lands, &seconds) && Distance(lands, ent->client->ps.origin) > THROW_NEAR && spares(ent, lands, BLAST))
+			{
+				best = turn;
+				bot->toss.yaw   = yaw;
+				bot->toss.pitch = pitch;
+				bot->toss.fuse  = 3600; // at once
+				VectorCopy(lands, bot->toss.at);
+			}
+		}
+	}
 }
 
 static qboolean aligned(const bot_t *bot, float degrees)
@@ -401,6 +462,17 @@ qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 		toss->nextTime = now + 4000 + rand() % 6000;
 		return qfalse;
 	}
+	if (toss->weapon == grenadeOf(ent) && !toss->aside && !spares(ent, toss->at, BLAST))
+	{
+		// A comrade runs there by now.
+		if (!toss->held)
+		{
+			toss->weapon   = WP_NONE;
+			toss->nextTime = now + 1500 + rand() % 1500;
+			return qfalse;
+		}
+		throwAside(bot, ent);
+	}
 	bot->look.wantYaw   = toss->yaw;
 	bot->look.wantPitch = toss->pitch;
 	bot->look.haste     = 1;
@@ -422,7 +494,14 @@ qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 		}
 		else if (ps->weapon == toss->weapon && ps->weaponstate == WEAPON_READY && aligned(bot, 1.5f))
 		{
-			cmd->buttons |= BUTTON_ATTACK;
+			vec3_t eyes, lands;
+			float  seconds;
+
+			See_Eyes(ent, eyes);
+			if (follow(ent, qtrue, eyes, bot->look.yaw, bot->look.pitch, lands, &seconds) && Distance(lands, ent->client->ps.origin) > RIFLE_NEAR * 0.8f && spares(ent, lands, BLAST))
+			{
+				cmd->buttons |= BUTTON_ATTACK;
+			}
 		}
 		return qtrue;
 	}
@@ -482,7 +561,7 @@ qboolean Throw_Flee(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 		}
 		else
 		{
-			radius = thing->methodOfDeath == MOD_DYNAMITE && thing->s.effect1Time && left < 2500 + 3000 * skill->care ? DYNAMITE : 0;
+			radius = thing->methodOfDeath == MOD_DYNAMITE && thing->s.effect1Time && left < 4000 + 2000 * skill->care ? DYNAMITE : 0;
 			if (bot->task.kind == DO_DEFUSE && left > 3000)
 			{
 				radius = 0; // there is time to save it

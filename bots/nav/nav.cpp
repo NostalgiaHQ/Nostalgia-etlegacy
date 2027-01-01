@@ -55,7 +55,8 @@ public:
 		{
 			if (passes(shuns[i], a, b))
 			{
-				cost += shuns[i].dear;
+				const float dx = b[0] - a[0], dz = b[2] - a[2];
+				cost += shuns[i].radius > NAV_WIDE ? shuns[i].dear * std::min(1.f, std::sqrt(dx * dx + dz * dz) / shuns[i].radius) : shuns[i].dear;
 			}
 		}
 		return cost;

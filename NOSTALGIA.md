@@ -89,9 +89,9 @@ waypoint file. Build with `-DFEATURE_OMNIBOT=OFF`, so that its interface in `ven
 | `bots/game/satchel.c` | The covert's satchel charge: who carries one, and when to set it off. |
 | `bots/game/team.c` | A mind for each side: its main effort, who goes for it and who holds, when they gather and set off together, another way after three failures, and the class it lacks. |
 | `bots/game/call.c` | The voice menu: who comes when someone calls for a medic, ammunition, an engineer or company, and the bots' own calls. |
-| `bots/game/shun.c` | Places to walk round: mines a side knows of, and where a bot got stuck. |
+| `bots/game/shun.c` | Places to walk round: mines a side knows of, and where a bot got stuck. And where many of a side fell lately: those who attack look for another way. |
 | `bots/game/tally.c` | Counts how a match went, for tests: `bots_tally 1`. Counts anyone, not only our bots. |
-| `bots/game/mine.c` | Picks places for mines on the enemy's way. |
+| `bots/game/mine.c` | Picks places for mines on the enemy's way, for the side that defends. |
 | `bots/game/aims.c`, `task.c`, `act.c` | What the map asks of each side, read from the map's own triggers; what each bot does about it; how it builds, blows up, defuses, revives and supplies. |
 | `bots/game/walk.c`, `leap.c` | Walks along a way: corners, doors, water, other players, getting free. Drops, jumps and ladders. |
 | `bots/nav/map.cpp`, `space.cpp` | Reads the solids of a map file, and tells what a player's box fits through. |

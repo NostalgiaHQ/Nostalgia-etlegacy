@@ -96,6 +96,7 @@ void Bots_Init(void)
 	Leap_Reset();
 	Team_Reset();
 	Aims_Reset();
+	Shun_Reset();
 	Call_Reset();
 	nextCount = level.time + 1000; // the map opens its starting places in its first moments
 	nextParts = 0;
@@ -377,7 +378,7 @@ static void think(int num, int now)
 	gentity_t *ent = &g_entities[num];
 	usercmd_t cmd;
 	vec3_t    view;
-	qboolean  fighting = qfalse, early = qfalse, busy = qfalse, waits;
+	qboolean  fighting = qfalse, early = qfalse, busy = qfalse, waits, presses;
 	char      ignored[MAX_STRING_CHARS];
 	int       i;
 
@@ -423,8 +424,10 @@ static void think(int num, int now)
 		{
 			See_Think(bot, ent, now);
 		}
-		fighting = Fight_Think(bot, ent, &cmd, now);
-		busy     = !botsPeace.integer && (Heavy_Think(bot, ent, &cmd, now) || Satchel_Think(bot, ent, &cmd, now) || Throw_Think(bot, ent, &cmd, now)) ? qtrue : qfalse;
+		presses    = Act_Presses(bot, ent);
+		cmd.weapon = Fight_ToRun(bot, ent, now);
+		fighting   = !presses && Fight_Think(bot, ent, &cmd, now) ? qtrue : qfalse;
+		busy       = !presses && !botsPeace.integer && (Heavy_Think(bot, ent, &cmd, now) || Satchel_Think(bot, ent, &cmd, now) || Throw_Think(bot, ent, &cmd, now)) ? qtrue : qfalse;
 		Look_Turn(&bot->look, skill, (level.time - level.previousTime) / 1000.f);
 		if (bot->goalSerial != goalSerial && botsGoal.string[0] && now >= bot->retryTime)
 		{
@@ -516,6 +519,7 @@ static void think(int num, int now)
 				bot->deadTime   = now;
 				bot->giveUpTime = 600 + rand() % 2200; // before the wave
 				Roster_Rethink(ent);
+				Shun_Fell(ent, now);
 				bot->goalSerial = 0; // sets out again after the next start
 				bot->walk.going = qfalse;
 				if (botsReport.integer)

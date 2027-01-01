@@ -106,9 +106,14 @@ static void goRound(walk_t *w, const vec3_t feet)
 		for (k = 0; k < w->who.shunCount; k++)
 		{
 			const navShun_t *shun = &w->who.shuns[k];
-			const float     along = (shun->at[0] - from[0]) * way[0] + (shun->at[1] - from[1]) * way[1];
-			const float     aside = (shun->at[0] - from[0]) * way[1] - (shun->at[1] - from[1]) * way[0]; // to the right
-			const float     part  = Com_Clamp(0, 1, along / length);
+
+			if (shun->radius > NAV_WIDE)
+			{
+				continue; // nothing to step round: a whole place to stay away from
+			}
+			const float along = (shun->at[0] - from[0]) * way[0] + (shun->at[1] - from[1]) * way[1];
+			const float aside = (shun->at[0] - from[0]) * way[1] - (shun->at[1] - from[1]) * way[0]; // to the right
+			const float part  = Com_Clamp(0, 1, along / length);
 
 			if (along < -shun->radius * 0.5f || along > length + shun->radius * 0.5f || fabs(aside) > shun->radius || fabs(from[2] + (to[2] - from[2]) * part - shun->at[2]) > 72
 			    || flatDistance(from, shun->at) < shun->radius * 0.6f || flatDistance(to, shun->at) < shun->radius * 0.6f)

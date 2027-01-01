@@ -17,7 +17,6 @@
 #define SPOTS_OLD    8000  // looks for places to stand again after this long: walls fall, crates get built
 #define MINOR        22.f  // a machine gun nest
 #define POST         38.f  // a command post
-#define LISTED       70.f  // in the map's own list of objectives, which every player can read
 #define MAJOR        100.f // one of the map's main objectives
 
 // The flags of a trigger_objective_info, from the game's g_trigger.c.
@@ -42,11 +41,14 @@ static struct
 	int ent, riddenMs, idleUntil, idle;
 	int vainMs; // ridden since it last moved
 	qboolean moved;
+	int firstTime, lastTime; // when it first went anywhere, and when it last did
 	vec3_t at;
 } rides[8];
 static int rideCount;
 
 #define STANDS_STILL 9000  // ms with somebody beside it, and it has not moved: it can't
+#define STOPPED      3000
+#define GOES_WELL    15000
 #define HALTS        18000 // the same for one that has moved before
 #define LEFT_BRIEFLY 8000
 #define LEFT_ALONE   40000 // then nobody waits beside it for this long, and twice as long each time after
@@ -92,6 +94,8 @@ static qboolean rideWorks(const gentity_t *trigger, team_t team, int now)
 		rides[i].idleUntil = 0;
 		rides[i].idle      = 0;
 		rides[i].moved     = qtrue;
+		rides[i].firstTime = rides[i].firstTime ? rides[i].firstTime : now;
+		rides[i].lastTime  = now;
 		rides[i].vainMs    = 0;
 		return qtrue;
 	}
@@ -107,6 +111,10 @@ static qboolean rideWorks(const gentity_t *trigger, team_t team, int now)
 		{
 			near++;
 		}
+	}
+	if (now / 20000 != (now - EVERY) / 20000 && trap_Cvar_VariableIntegerValue("bots_report"))
+	{
+		G_Printf("bots: %s stands at %.0f %.0f %.0f, %d beside it, ridden in vain for %d ms\n", trigger->track ? trigger->track : "a vehicle", at[0], at[1], at[2], near, rides[i].vainMs);
 	}
 	rides[i].riddenMs += near ? EVERY : 0;
 	rides[i].vainMs   += near ? EVERY : 0;
@@ -143,6 +151,24 @@ static qboolean holdsUpVehicle(const gentity_t *place)
 		}
 	}
 	return qfalse;
+}
+
+/// Whose vehicle it is.
+static team_t rideTeam(int i)
+{
+	const gentity_t *ride = &g_entities[rides[i].ent];
+
+	return ride->s.eType == ET_OID_TRIGGER ? (ride->spawnflags & TOI_ALLIES ? TEAM_ALLIES : TEAM_AXIS) : (ride->spawnflags & 1 ? TEAM_AXIS : TEAM_ALLIES);
+}
+
+qboolean Aims_IsVehicle(const objective_t *aim)
+{
+	return aim->kind == DO_RIDE || (aim->kind == DO_BUILD && (g_entities[aim->ent].spawnflags & TOI_VEHICLE)) ? qtrue : qfalse;
+}
+
+qboolean Aims_OpensWay(const objective_t *aim)
+{
+	return aim->kind == DO_BLOW && holdsUpVehicle(&g_entities[aim->ent]) ? qtrue : qfalse;
 }
 
 /// In the map's list of objectives.
@@ -296,6 +322,56 @@ static void tryRidesAgain(const vec3_t where, int now)
 	}
 }
 
+qboolean Aims_Blocked(const objective_t *aim)
+{
+	int i, k;
+
+	for (i = 0; i < rideCount && Aims_IsVehicle(aim); i++)
+	{
+		// It starts as soon as somebody is beside it, so a few seconds tell. What stands in its way has to go first.
+		for (k = 0; k < aimCount && rides[i].vainMs >= STOPPED && Distance(rides[i].at, aim->mins) < 500; k++)
+		{
+			if (aims[k].kind == DO_BLOW && aims[k].team == aim->team && Distance(aims[k].mins, rides[i].at) < IN_ITS_WAY)
+			{
+				return qtrue;
+			}
+		}
+	}
+	return qfalse;
+}
+
+qboolean Aims_Advances(const objective_t *aim, int now)
+{
+	int i;
+
+	for (i = 0; i < rideCount && Aims_IsVehicle(aim); i++)
+	{
+		if (rides[i].lastTime && now - rides[i].lastTime < GOES_WELL && Distance(rides[i].at, aim->mins) < 500)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+qboolean Aims_HasToWait(const objective_t *aim)
+{
+	int i, k;
+
+	for (i = 0; i < rideCount && Aims_IsVehicle(aim) && Distance(rides[i].at, aim->mins) >= 500; i++)
+	{
+	}
+	for (k = 0; k < rideCount && i < rideCount && Aims_IsVehicle(aim); k++)
+	{
+		// Of two that belong together, the one that set out first comes first, until it is where it has to be.
+		if (k != i && g_entities[rides[i].ent].s.eType == ET_OID_TRIGGER && rides[k].firstTime && (!rides[i].firstTime || rides[k].firstTime < rides[i].firstTime) && rides[k].vainMs < HALTS && rideTeam(k) == aim->team)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 qboolean Aims_OnTheMove(const objective_t *aim)
 {
 	int i;
@@ -380,8 +456,7 @@ static void fromSwitch(gentity_t *ent, int beforeCount, int now)
 	VectorScale(middle, 0.5f, middle);
 	for (i = 0; i < rideCount; i++)
 	{
-		const gentity_t *ride = &g_entities[rides[i].ent];
-		const team_t    team  = ride->s.eType == ET_OID_TRIGGER ? (ride->spawnflags & TOI_ALLIES ? TEAM_ALLIES : TEAM_AXIS) : (ride->spawnflags & 1 ? TEAM_AXIS : TEAM_ALLIES);
+		const team_t team = rideTeam(i);
 
 		if (now < rides[i].idleUntil && Distance(rides[i].at, middle) < SWITCH_NEAR && Team_MustAttack(team)
 		    && (!ent->allowteams || (ent->allowteams & (team == TEAM_AXIS ? ALLOW_AXIS_TEAM : ALLOW_ALLIED_TEAM))))

@@ -24,6 +24,8 @@
 #define ASSAULT    35000   // an attack that has not worked by then has failed
 #define TIRED      3       // failures before the side tries another way
 #define AVOIDED    60000   // ms
+#define TICKS      5.f
+#define PRIZE      2.4f
 #define STICKS     60000   // ms for which only something far better changes its mind
 
 typedef struct
@@ -35,12 +37,19 @@ typedef struct
 	int failures;
 	unsigned way;            // which way they try: any number
 	int avoid, avoidUntil;   // an aim to leave alone for a while
+	int flags;               // how often a flag was its main effort
 	int parts;               // how many there were when the parts were handed out
 } mind_t;
 
 static mind_t minds[2];
 static int    nextTime, nextAim;
 static vmCvar_t botsLead; // 0 for tests: each for itself, as before there was a mind
+
+/// Each side has two groups. Its players mostly have every other number, so the last digit tells nothing.
+static unsigned groupOf(const gentity_t *ent)
+{
+	return (unsigned)(ent - g_entities) / 2 % 2;
+}
 
 static mind_t *mindOf(team_t team)
 {
@@ -193,15 +202,34 @@ static void chooseMain(team_t team, int now)
 		{
 			continue;
 		}
-		if (aim->kind == DO_RIDE)
+		if (Aims_Blocked(aim) || Aims_HasToWait(aim))
 		{
-			value *= Aims_OnTheMove(aim) ? 1.35f : 0.6f; // this is how such a map is won, once it runs
+			value *= 0.4f; // of no use before its way is open, or its turn has come
 		}
-		value *= Aims_OnTheMove(aim) ? 1.6f : 1;
+		else
+		{
+			if (aim->kind == DO_RIDE)
+			{
+				value *= Aims_OnTheMove(aim) ? 1.35f : 0.6f; // this is how such a map is won, once it runs
+			}
+			value *= Aims_OnTheMove(aim) ? 1.6f : 1;
+		}
 		value /= 1 + aim->away[side] / 12000;
 		if (aim->ent == mind->avoid && now < mind->avoidUntil)
 		{
 			value *= 0.7f;
+		}
+		if (aim->kind == DO_FLAG && !(aim->ent == mind->ent && aim->kind == mind->kind))
+		{
+			value /= 1 + 0.5f * mind->flags; // it goes to and fro: taking it once more is not what wins
+		}
+		if (aim->kind == DO_TAKE)
+		{
+			value *= PRIZE; // there is a way to it: whatever had to be opened for it has done its part
+		}
+		if (aim->kind == DO_BLOW && aim->value >= LISTED && Act_Dynamite(aim->mins, aim->maxs, team, qtrue))
+		{
+			value *= TICKS; // half a minute, and it is done: as long as nobody gets to it
 		}
 		if (aim->ent == mind->ent && aim->kind == mind->kind)
 		{
@@ -220,6 +248,7 @@ static void chooseMain(team_t team, int now)
 	mind->kind        = best ? best->kind : DO_NOTHING;
 	mind->ent         = best ? best->ent : 0;
 	mind->since       = now;
+	mind->flags      += mind->kind == DO_FLAG ? 1 : 0;
 	mind->going       = qfalse;
 	mind->gatherSince = mind->emptySince = 0;
 	mind->failures    = 0;
@@ -232,7 +261,7 @@ static void chooseMain(team_t team, int now)
 /// Who goes for the main effort, and who holds. Hands, a medic and guns go together; nobody changes without need.
 static void handOutParts(team_t team)
 {
-	static const int order[] = { PC_ENGINEER, PC_MEDIC, PC_SOLDIER, PC_ENGINEER, PC_FIELDOPS, PC_MEDIC, PC_COVERTOPS, PC_SOLDIER, PC_ENGINEER, PC_FIELDOPS };
+	static const int order[] = { PC_ENGINEER, PC_MEDIC, PC_ENGINEER, PC_SOLDIER, PC_ENGINEER, PC_FIELDOPS, PC_MEDIC, PC_COVERTOPS, PC_SOLDIER, PC_FIELDOPS };
 	const mind_t     *mind   = mindOf(team);
 	const team_t     holds   = defender();
 	const float      share   = holds == TEAM_FREE ? ATTACKERS : holds == team ? DEFENDERS : ALL_OUT;
@@ -335,6 +364,12 @@ static void leadAttack(team_t team, int now)
 		mind->goSince = now; // it ticks: now it only has to be held
 		return;
 	}
+	if (Aims_Advances(aim, now))
+	{
+		mind->goSince  = now; // it goes well, whoever falls on the way
+		mind->failures = 0;
+		return;
+	}
 	if ((mind->emptySince && now - mind->emptySince > 2500) || now - mind->goSince > ASSAULT)
 	{
 		mind->going       = qfalse;
@@ -397,6 +432,15 @@ float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim
 	{
 		const qboolean hands = ent->client->sess.playerType == PC_ENGINEER && (ours->kind == DO_BUILD || ours->kind == DO_BLOW) ? qtrue : qfalse;
 
+		if (aim == ours && kind == DO_COVER && bot->attacks && aim->kind == DO_BLOW && Act_Dynamite(aim->mins, aim->maxs, team, qtrue))
+		{
+			return 4; // all of them stay with it
+		}
+		// A vehicle needs its way open as much as somebody beside it: every second engineer sees to that.
+		if (aim != ours && bot->attacks && ent->client->sess.playerType == PC_ENGINEER && Aims_IsVehicle(ours) && groupOf(ent) && Aims_OpensWay(aim))
+		{
+			return 2.6f;
+		}
 		return aim == ours ? (bot->attacks ? (hands ? 2.6f : 1.8f) : 0.6f) : bot->attacks ? (hands ? 0.5f : 0.75f) : 1;
 	}
 	if (kind == DO_GUARD)
@@ -430,7 +474,7 @@ qboolean Team_IsMainPlace(const vec3_t at, float radius)
 unsigned Team_Way(const bot_t *bot, const gentity_t *ent)
 {
 	// Two groups, each by a way of its own.
-	return mindOf(ent->client->sess.sessionTeam)->way + (unsigned)(ent - g_entities) % 2;
+	return mindOf(ent->client->sess.sessionTeam)->way + groupOf(ent);
 }
 
 int Team_NeededClass(const gentity_t *ent, team_t team)
