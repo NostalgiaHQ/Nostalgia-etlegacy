@@ -15,6 +15,7 @@
 
 #define EVERY      400     // ms
 #define SOON       1500    // and at the way to what ends the map after this long
+#define NEARER     30000   // for so long the shortest way found counts
 #define FRESH      7000    // looks at the way to an aim again after this long
 #define ATTACKERS  0.65f   // of a side that has something main to do, when the map does not say who defends
 #define ALL_OUT    0.9f    // of the side that loses when the time is up
@@ -207,13 +208,23 @@ static void lookAtWays(objective_t *aim, int now)
 		{
 			continue;
 		}
-		count = Nav_Path(botNav, feet, aim->spots[0], &who, way, ARRAY_LEN(way), &whole, &length);
+		// A place beside it that nobody gets to says nothing about the others.
+		for (i = 0, count = 0; i < aim->spotCount && !(count && whole); i++)
+		{
+			count = Nav_Path(botNav, feet, aim->spots[i], &who, way, ARRAY_LEN(way), &whole, &length);
+		}
 		if (!count || !whole)
 		{
 			continue;
 		}
-		aim->away[side] = length;
 		aim->lost[side] = 0;
+		// A side may start in two places, and its players take the nearer one.
+		if (aim->away[side] >= 0 && length > aim->away[side] * 1.1f && now - aim->nearTime[side] < NEARER)
+		{
+			continue;
+		}
+		aim->away[side]     = length;
+		aim->nearTime[side] = now;
 		if (aim == Team_Main(team))
 		{
 			noteWay(side, feet, way, count);

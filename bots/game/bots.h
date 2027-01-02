@@ -151,6 +151,7 @@ typedef struct
 	vec3_t from[2];      ///< the last bend each side comes round on its way there
 	int wayTime;
 	int lost[2];         ///< how often in a row no way was found, for either side
+	int nearTime[2];           // when away was last found as short as it is
 	qboolean wasClosed[2]; ///< there was none for long, so if there is one now, somebody opened it
 } objective_t;
 
