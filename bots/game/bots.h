@@ -193,6 +193,7 @@ typedef struct
 	int gunTime;     ///< it does not set the gun up before
 	float gunYaw;    ///< the way it points
 	qboolean cools;
+	int postSince, postUntil; ///< since when it stands where it can use the mortar; until when it moves up instead
 	int tubeTime, tubeNext; ///< when the mortar last had something to fire at; when it guesses anew how far off to aim
 } heavy_t;
 
@@ -323,6 +324,7 @@ weapon_t Throw_Carries(const bot_t *bot, const gentity_t *ent);
 qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
 /// The soldier's rocket and machine gun. Returns qtrue while it is busy with one and must not walk.
 qboolean Heavy_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
+qboolean Heavy_Waits(bot_t *bot, const gentity_t *ent, int now);
 /// The satchel this one has put down. NULL for none.
 gentity_t *Satchel_Of(const gentity_t *ent);
 /// It has one, and it would bring this down.

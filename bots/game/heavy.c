@@ -23,8 +23,15 @@
 #define GUN_HOT       0.8f  // lets it cool from here on
 
 #define TUBE_NEAR     1100.f // of the mortar
-#define TUBE_FAR      6000.f
+#define TUBE_FAR      6600.f // a shell flies 6800
+#define TUBE_POST     7500.f // this far from what the fight is about it stops: those who fight for it are nearer
+#define TUBE_BORED    20000  // ms there without anything to fire at before it moves up
+#define TUBE_MOVES    6000   // ms it walks then
 #define TUBE_SPARES   520.f
+#define TUBE_FLIES    5.f    // seconds from the trigger to the blast
+#define TUBE_PARTS    16     // of its way, each looked at as a straight line
+#define TUBE_OLD      25000  // ms: older news will do when there is nothing better, people who hold a place stay about
+#define FULL_RUN      256.f
 #define TUBE_ARC      27.f
 #define TUBE_NEWS     7000  // ms for which it is worth firing at where someone was seen
 #define TUBE_PATIENCE 9000  // ms without anything to fire at before it packs up
@@ -313,32 +320,140 @@ static qboolean tubeView(const gentity_t *ent, const vec3_t at, float *yaw, floa
 	return best < 120 ? qtrue : qfalse;
 }
 
+/// A comrade is there, or will be by the time the shell comes down.
+static qboolean mateSoon(const gentity_t *ent, const vec3_t at, float radius, float seconds)
+{
+	int i;
+
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const int       num   = level.sortedClients[i];
+		const gentity_t *mate = &g_entities[num];
+		vec3_t          then;
+		float           part;
+
+		if (mate == ent || mate->health <= 0 || mate->client->sess.sessionTeam != ent->client->sess.sessionTeam)
+		{
+			continue;
+		}
+		for (part = 0; part <= 1; part += 0.5f)
+		{
+			VectorMA(mate->client->ps.origin, seconds * part, mate->client->ps.velocity, then);
+			if (Distance(then, at) < radius)
+			{
+				return qtrue;
+			}
+		}
+		if (bots[num].ours && bots[num].walk.going && Distance(bots[num].task.at, at) < radius && Distance(mate->client->ps.origin, at) < radius + FULL_RUN * seconds)
+		{
+			return qtrue; // round the corner, but on its way there
+		}
+	}
+	return qfalse;
+}
+
+/// What any of its side last saw of someone: whoever stands far behind fires at what the others call out. NULL for nothing.
+static const sight_t *toldOf(const gentity_t *ent, int num)
+{
+	const sight_t *last = NULL;
+	int           i;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		const sight_t *sight = &bots[i].sight[num];
+
+		if (bots[i].ours && bots[i].alive && g_entities[i].client->sess.sessionTeam == ent->client->sess.sessionTeam && sight->seenTime && (!last || sight->seenTime > last->seenTime))
+		{
+			last = sight;
+		}
+	}
+	return last;
+}
+
+/// A shell on its way from here with that pitch meets nothing but the sky before it comes down there.
+static qboolean tubeClear(const gentity_t *ent, const vec3_t at, float yaw, float pitch)
+{
+	const float up = DEG2RAD(60 - pitch), along = 3300 * cos(up), rise = 1650 * sin(up);
+	const float flat = (float)sqrt(Square(at[0] - ent->client->ps.origin[0]) + Square(at[1] - ent->client->ps.origin[1])), whole = flat / along;
+	const float left = (along * cos(DEG2RAD(yaw))), over = (along * sin(DEG2RAD(yaw)));
+	vec3_t      eyes, from, to;
+	trace_t     tr;
+	int         i, k;
+
+	See_Eyes(ent, eyes);
+	// Up from here as far as the sky, and back up from there: what lies between them is above it.
+	for (k = 0; k < 2; k++)
+	{
+		for (i = 0; i < TUBE_PARTS; i++)
+		{
+			const float t1 = whole * (k ? TUBE_PARTS - i : i) / TUBE_PARTS, t2 = whole * (k ? TUBE_PARTS - i - 1 : i + 1) / TUBE_PARTS;
+
+			VectorSet(from, eyes[0] + left * t1, eyes[1] + over * t1, eyes[2] + rise * t1 - 400 * t1 * t1);
+			VectorSet(to, eyes[0] + left * t2, eyes[1] + over * t2, eyes[2] + rise * t2 - 400 * t2 * t2);
+			if (k && !i)
+			{
+				VectorCopy(at, from);
+				from[2] += 30;
+			}
+			trap_Trace(&tr, from, NULL, NULL, to, ent->s.number, CONTENTS_SOLID);
+			if (tr.fraction < 1)
+			{
+				if (tr.surfaceFlags & SURF_NOIMPACT)
+				{
+					break;
+				}
+				if (k || i < TUBE_PARTS - 1)
+				{
+					return qfalse;
+				}
+			}
+		}
+		if (i == TUBE_PARTS)
+		{
+			return qtrue; // all the way below the sky
+		}
+	}
+	return qtrue;
+}
+
 /// Where it is worth sending a shell: at someone its side saw a moment ago, under the open sky, best where several are.
 static qboolean tubeMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int now)
 {
 	const heavy_t *heavy = &bot->heavy;
 	const weapon_t held  = ent->client->ps.weapon;
 	const qboolean isSet = held == WP_MORTAR_SET || held == WP_MORTAR2_SET ? qtrue : qfalse;
+	const sight_t  *told[MAX_CLIENTS];
 	float          most  = 0;
 	int            i, k;
 
 	for (i = 0; i < level.maxclients; i++)
 	{
-		const sight_t *sight = &bot->sight[i];
-		const float   away   = Distance(sight->at, ent->client->ps.origin);
-		const qboolean mans  = g_entities[i].client && Mount_StaysPut(&g_entities[i]) ? qtrue : qfalse; // that one goes nowhere
-		float         value  = (Team_IsMainPlace(sight->at, 600) ? 2 : 1) + (mans ? 4 : 0), yaw, pitch;
+		told[i] = toldOf(ent, i);
+	}
+	for (i = 0; i < level.maxclients; i++)
+	{
+		const sight_t *sight = told[i];
+		qboolean      mans;
+		float         away, value, yaw, pitch;
 
-		if (!sight->seenTime || now - sight->seenTime > (mans ? TUBE_NEWS * 4 : TUBE_NEWS) || away < TUBE_NEAR || away > TUBE_FAR || !tubeView(ent, sight->at, &yaw, &pitch)
+		if (!sight)
+		{
+			continue;
+		}
+		away  = Distance(sight->at, ent->client->ps.origin);
+		mans  = g_entities[i].client && Mount_StaysPut(&g_entities[i]) ? qtrue : qfalse; // that one goes nowhere
+		value = (Team_IsMainPlace(sight->at, 600) ? 2 : 1) + (mans ? 4 : 0);
+		value *= mans || now - sight->seenTime < TUBE_NEWS ? 1 : 0.3f;
+		if (now - sight->seenTime > (mans ? TUBE_NEWS * 4 : TUBE_OLD) || away < TUBE_NEAR || away > TUBE_FAR || !tubeView(ent, sight->at, &yaw, &pitch)
 		    || (isSet && fabs(AngleNormalize180(yaw - heavy->gunYaw)) > TUBE_ARC))
 		{
 			continue;
 		}
 		for (k = 0; k < level.maxclients; k++)
 		{
-			value += k != i && bot->sight[k].seenTime && now - bot->sight[k].seenTime < TUBE_NEWS && Distance(bot->sight[k].at, sight->at) < 400 ? 1 : 0;
+			value += k != i && told[k] && now - told[k]->seenTime < TUBE_NEWS && Distance(told[k]->at, sight->at) < 400 ? 1 : 0;
 		}
-		if (value > most && !mateNear(ent, sight->at, TUBE_SPARES) && Throw_OpenAbove(sight->at))
+		if (value > most && !mateSoon(ent, sight->at, TUBE_SPARES, TUBE_FLIES) && Throw_OpenAbove(sight->at) && tubeClear(ent, sight->at, yaw, pitch))
 		{
 			most = value;
 			VectorCopy(sight->at, out);
@@ -467,6 +582,39 @@ static qboolean scope(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)
 	cmd->wbuttons &= ~WBUTTON_RELOAD;
 	cmd->upmove    = -127;
 	return bot->enemy >= 0 || !holds ? qtrue : qfalse; // while it only watches, its eyes wander as always
+}
+
+/// Who carries the mortar has no business at the front: it stops at the first open place from which shells get there.
+qboolean Heavy_Waits(bot_t *bot, const gentity_t *ent, int now)
+{
+	const team_t      team  = ent->client->sess.sessionTeam;
+	heavy_t           *heavy = &bot->heavy;
+	const objective_t *aim  = Team_Main(Team_MustAttack(team) ? team : team == TEAM_AXIS ? TEAM_ALLIES : TEAM_AXIS);
+	float             away;
+
+	if (ent->client->sess.playerType != PC_SOLDIER || tubeOf(ent) == WP_NONE || !aim || !aim->spotCount || bot->task.kind == DO_MEND || now < heavy->postUntil
+	    || ent->waterlevel > 0 || !Throw_OpenAbove(ent->client->ps.origin))
+	{
+		heavy->postSince = 0;
+		return qfalse;
+	}
+	away = Distance(ent->client->ps.origin, aim->spots[0]);
+	if (away < TUBE_NEAR * 1.5f || away > TUBE_POST)
+	{
+		heavy->postSince = 0;
+		return qfalse;
+	}
+	if (!heavy->postSince)
+	{
+		heavy->postSince = now;
+	}
+	if (now - MAX(heavy->postSince, heavy->tubeTime) > TUBE_BORED)
+	{
+		heavy->postUntil = now + TUBE_MOVES;
+		heavy->postSince = 0;
+		return qfalse;
+	}
+	return qtrue;
 }
 
 qboolean Heavy_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now)

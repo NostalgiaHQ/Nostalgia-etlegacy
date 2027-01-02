@@ -15,6 +15,7 @@
 // In the game's g_cmds.c, without a header.
 qboolean G_IsClassFull(gentity_t *ent, int playerType, team_t team);
 
+#define HELD_UP 300000 // ms
 #define LEVEL_KEY "bots_level" // in a bot's userinfo, which outlives the map
 
 static vmCvar_t botsCount, botsTeam, botsSkill, botsClass, botsWeapon;
@@ -165,6 +166,12 @@ static qboolean carriesRifle(const gentity_t *ent, team_t team)
 	return qfalse;
 }
 
+/// It attacks, and has not won after a time in which quick attacks do.
+static qboolean isHeldUp(team_t team)
+{
+	return Team_MustAttack(team) && level.time - level.startTime > HELD_UP ? qtrue : qfalse;
+}
+
 /// A weapon for the class. Most take the ordinary one; the odd ones make a team harder to read.
 weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team)
 {
@@ -188,6 +195,17 @@ weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team)
 		{
 			continue;
 		}
+		if (GetWeaponTableData(w)->type & WEAPON_TYPE_MORTAR)
+		{
+			if (class == PC_SOLDIER && isHeldUp(team))
+			{
+				return w; // from far behind it reaches those who sit and wait for the others
+			}
+			if (Team_MustAttack(team))
+			{
+				continue; // while it goes fast, nobody is missed in front
+			}
+		}
 		found[count++] = w;
 	}
 	if (!count)
@@ -209,6 +227,10 @@ void Roster_Rethink(gentity_t *ent)
 
 	if (class < 0 || class == ent->client->sess.latchPlayerType || G_IsClassFull(ent, class, team))
 	{
+		if (ent->client->sess.latchPlayerType == PC_SOLDIER && isHeldUp(team))
+		{
+			ent->client->sess.latchPlayerWeapon = Roster_PickWeapon(ent, PC_SOLDIER, team); // the mortar, unless somebody has it
+		}
 		return;
 	}
 	ent->client->sess.latchPlayerType    = class;

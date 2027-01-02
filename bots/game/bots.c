@@ -502,7 +502,7 @@ static void think(int num, int now)
 			bot->sayTime = now + 700 + rand() % 700;
 			sayNeeds(bot, ent, now);
 		}
-		waits = !fighting && !busy && !early && !botsGoal.string[0] && !bot->walk.leap.going && Team_Waits(bot, ent) ? qtrue : qfalse;
+		waits = !fighting && !busy && !early && !botsGoal.string[0] && !bot->walk.leap.going && (Team_Waits(bot, ent) || Heavy_Waits(bot, ent, now)) ? qtrue : qfalse;
 		if (waits)
 		{
 			// Down, and an eye on where it is about to go.
