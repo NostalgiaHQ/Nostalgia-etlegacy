@@ -17,6 +17,9 @@
 #define RUN_UP     56.f
 #define JUMP_DELAY 850   // ms between two jumps
 #define LANDED     64.f  // landing this near is good enough
+#define ASKEW      9.f   // this far beside the place to jump from
+#define DRIFT      30.f  // units a second to the side
+#define SETTLES    1500  // ms, then it jumps as it stands
 #define FAILURES   2     // in a row, by any bot, and nobody tries that way for a while
 #define CLOSED     60000 // ms, and twice as long after each further failure
 
@@ -266,9 +269,14 @@ void Leap_Think(leap_t *leap, const gentity_t *ent, look_t *look, qboolean fight
 	{
 		const float along = DotProduct(ps->velocity, way);
 		const float past  = (feet[0] - leap->from.at[0]) * way[0] + (feet[1] - leap->from.at[1]) * way[1]; // the starting point
+		const float side  = fabs((feet[0] - leap->from.at[0]) * way[1] - (feet[1] - leap->from.at[1]) * way[0]);
+		const float drift = fabs(ps->velocity[0] * way[1] - ps->velocity[1] * way[0]);
+		// What it jumps onto may be narrow, and in the air it can hardly steer: first in front of it, and not sliding past.
+		const qboolean askew = (side > ASKEW || drift > DRIFT) && now - leap->startTime < SETTLES ? qtrue : qfalse;
 
 		// A step was enough, before the jump was ready.
-		if (stands && (higher > 16 ? feet[2] > leap->to.at[2] - 6 : past > length - 8) && landed(leap, feet))
+		// A slope may even have carried it on beyond the place.
+		if (stands && (higher > 16 ? feet[2] > leap->to.at[2] - 6 : past > length - 8) && (landed(leap, feet) || (higher > 16 && past > length && past < length + 120)))
 		{
 			finish(leap, ent, qtrue, now);
 			return;
@@ -293,7 +301,7 @@ void Leap_Think(leap_t *leap, const gentity_t *ent, look_t *look, qboolean fight
 			}
 			return;
 		}
-		if (stands && higher > 16 && length < 48 && ((ps->pm_flags & PMF_JUMP_HELD) || now - ent->client->pmext.jumpTime < JUMP_DELAY || VectorLength(ps->velocity) > along + 60))
+		if (stands && higher > 16 && length < 48 && ((ps->pm_flags & PMF_JUMP_HELD) || now - ent->client->pmext.jumpTime < JUMP_DELAY || VectorLength(ps->velocity) > along + 60 || askew))
 		{
 			vec3_t to;
 
