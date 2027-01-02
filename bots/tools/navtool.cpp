@@ -11,6 +11,7 @@
  *
  * navtool map.bsp                        size, time, and whether every starting place is joined to the rest
  * navtool map.bsp out.bmp x y z x y z    also the way from one place to another (feet), and a picture of it all
+ * ... x y z radius dear                  and with places to avoid, as in a plan for a map (bots/plans)
  */
 #include "../nav/mesh.h"
 
@@ -154,9 +155,9 @@ struct Floor
 
 int main(int argc, char **argv)
 {
-	if (argc != 2 && argc != 9)
+	if (argc != 2 && (argc < 9 || (argc - 9) % 5))
 	{
-		fprintf(stderr, "navtool map.bsp [out.bmp x y z x y z]\n");
+		fprintf(stderr, "navtool map.bsp [out.bmp x y z x y z [x y z radius dear]...]\n");
 		return 2;
 	}
 	FILE *f = fopen(argv[1], "rb");
@@ -263,7 +264,7 @@ int main(int argc, char **argv)
 		}
 	}
 	printf("starting places: %zu, cut off %d; the largest part has %zu polygons\n", starts.size(), lost, most);
-	if (argc == 9)
+	if (argc >= 9 && (argc - 9) % 5 == 0)
 	{
 		float a[3], b[3];
 		for (int i = 0; i < 3; i++)
@@ -274,7 +275,19 @@ int main(int argc, char **argv)
 		static navCorner_t corners[1024];
 		int whole = 0;
 		start = now();
-		const navWalker_t who = { NAV_ALL, 0, 0, nullptr, 0 };
+		std::vector<navShun_t> shuns;
+		for (int i = 9; i < argc; i += 5)
+		{
+			navShun_t shun = {};
+			for (int j = 0; j < 3; j++)
+			{
+				shun.at[j] = (float)atof(argv[i + j]);
+			}
+			shun.radius = (float)atof(argv[i + 3]);
+			shun.dear   = (float)atof(argv[i + 4]);
+			shuns.push_back(shun);
+		}
+		const navWalker_t who = { NAV_ALL, 0, 0, shuns.data(), (int)shuns.size() };
 		float length = 0;
 		const int n = Nav_Path(nav, a, b, &who, corners, 1024, &whole, &length);
 		const double took = now() - start;
