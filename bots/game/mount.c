@@ -13,7 +13,8 @@
 
 #define GUN_FAR     6000.f // it can hold what is this near: its bullets lose nothing on the way
 #define GUN_WALK    1500.f // nobody goes further for one
-#define GUN_WORTH   5000.f // but for one that commands what the other side is after
+#define GUN_WORTH   5000.f // one that lies behind its own holds as much
+#define GUN_POST    9000.f // who has just come to life goes this far to the post
 #define GUN_CLOSE   180.f  // who comes this near has got past it
 #define FRESH       5000   // ms: an enemy seen then is a reason to go there
 #define IDLE        25000  // ms without anyone to fire at, then there is better to do
@@ -23,6 +24,7 @@
 #define KNOWN       30000  // ms: who lies behind a gun is still there
 #define LYING_ARC   24.f   // degrees to either side
 #define POSTED      420.f  // what it is worth to keep one there
+#define JUST_BORN   12000  // ms
 #define ITS_NEST    450.f  // the materials for a nest lie this near to its gun, a storey below at times
 #define PRESSES     6      // tries to take hold of it this often
 
@@ -241,19 +243,30 @@ static qboolean standBehind(const gentity_t *gun, vec3_t out)
 	return Nav_Place(botNav, at, 30, out) && fabs(out[2] - at[2]) < 48 ? qtrue : qfalse;
 }
 
-/// Somebody else of this side is behind a gun of the map, or on the way to one.
-static qboolean hasGunner(const gentity_t *ent)
+/// Somebody else of this side is behind a gun of the map, or on the way to one. For who is at it already only the first counts:
+/// two who leave it to each other would both go.
+static qboolean hasGunner(const gentity_t *ent, qboolean onlyBehind)
 {
 	int i;
 
 	for (i = 0; i < level.maxclients; i++)
 	{
-		if (bots[i].ours && bots[i].alive && &g_entities[i] != ent && bots[i].task.kind == DO_MAN && g_entities[i].client->sess.sessionTeam == ent->client->sess.sessionTeam)
+		if (bots[i].ours && bots[i].alive && &g_entities[i] != ent && bots[i].task.kind == DO_MAN && g_entities[i].client->sess.sessionTeam == ent->client->sess.sessionTeam
+		    && (!onlyBehind || (Mount_Mans(&g_entities[i]) && !Mount_Mans(ent))))
 		{
 			return qtrue;
 		}
 	}
 	return qfalse;
+}
+
+/// It stands nearer to where its side starts than to where the others do. Theirs look at the same ways, from the wrong end.
+static qboolean isOurs(const gentity_t *gun, team_t team)
+{
+	vec3_t start, theirs;
+
+	return Team_Start(team, start) && Team_Start(team == TEAM_AXIS ? TEAM_ALLIES : TEAM_AXIS, theirs)
+	       && Distance(gun->r.currentOrigin, start) < Distance(gun->r.currentOrigin, theirs) ? qtrue : qfalse;
 }
 
 float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand, vec3_t watch, int now)
@@ -265,17 +278,19 @@ float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand,
 	const float     away  = Distance(gun->r.currentOrigin, ent->client->ps.origin);
 	float           value = 0;
 	int             i, seen = 0;
+	const qboolean  has   = bot->task.kind == DO_MAN && bot->task.ent == num ? qtrue : qfalse;
 	qboolean        commands, holds;
 
-	if (gun->s.eType != ET_MG42_BARREL || !isFree(gun, ent) || now < bot->mountTime || away > GUN_WORTH)
+	if (gun->s.eType != ET_MG42_BARREL || !isFree(gun, ent) || now < bot->mountTime || away > GUN_POST)
 	{
 		return 0;
 	}
 	commands = !Team_MustAttack(team) && watches(gun, team, qtrue, watch) ? qtrue : qfalse;
 	// Who only has to hold the map always has somebody behind a gun that looks at what the others need, whatever they are after
-	// just now. That one goes there, and stays.
-	holds = !Team_MustAttack(team) && !bot->attacks && ent->client->sess.playerType != PC_ENGINEER && (commands || watches(gun, team, qfalse, watch)) && !hasGunner(ent) ? qtrue : qfalse;
-	if (away > GUN_WALK && !holds && (!commands || bot->enemy >= 0))
+	// just now. That one goes there, and stays. It is somebody near, or who has just come to life: from the front the way back
+	// leads through all the shooting, and most of them fell on it.
+	holds = (has || away < GUN_WALK || now - ent->client->pers.lastSpawnTime < JUST_BORN) && !Team_MustAttack(team) && !bot->attacks && ent->client->sess.playerType != PC_ENGINEER && (commands || watches(gun, team, qfalse, watch)) && !hasGunner(ent, has) && isOurs(gun, team) ? qtrue : qfalse;
+	if (away > GUN_WALK && !holds)
 	{
 		return 0;
 	}
@@ -303,7 +318,7 @@ float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand,
 	{
 		value = 80;
 	}
-	value = holds ? MAX(value, POSTED) : value;
+	value = holds ? MAX(value, has ? POSTED * 2 : POSTED) : value; // what comes up meanwhile is for the others
 	if (value <= 0 || !standBehind(gun, stand))
 	{
 		return 0;

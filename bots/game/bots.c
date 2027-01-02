@@ -305,7 +305,13 @@ static void followTask(bot_t *bot, gentity_t *ent, int now)
 		Walk_To(&bot->walk, ent, bot->task.at, now);
 		bot->arrived = qfalse;
 	}
-	if (bot->task.kind != kind && botsReport.integer)
+	if (bot->task.kind != kind && botsReport.integer && bot->task.kind == DO_MAN)
+	{
+		const float *gun = g_entities[bot->task.ent].r.currentOrigin;
+
+		G_Printf("bots: %d did man, the gun at %.0f %.0f, %.0f away, worth %.0f, up for %d ms\n", (int)(ent - g_entities), gun[0], gun[1], Distance(gun, ent->client->ps.origin), bot->task.value, now - ent->client->pers.lastSpawnTime);
+	}
+	else if (bot->task.kind != kind && botsReport.integer)
 	{
 		G_Printf("bots: %d did %s, %s\n", (int)(ent - g_entities), Task_Name(bot->task.kind), bot->task.ent >= MAX_CLIENTS && g_entities[bot->task.ent].track ? g_entities[bot->task.ent].track : "");
 	}
