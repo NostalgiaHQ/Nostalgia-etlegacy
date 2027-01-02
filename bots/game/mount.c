@@ -279,17 +279,29 @@ float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand,
 	float           value = 0;
 	int             i, seen = 0;
 	const qboolean  has   = bot->task.kind == DO_MAN && bot->task.ent == num ? qtrue : qfalse;
+	const qboolean  named = Plan_Mans(team, gun);
 	qboolean        commands, holds;
 
-	if (gun->s.eType != ET_MG42_BARREL || !isFree(gun, ent) || now < bot->mountTime || away > GUN_POST)
+	if (gun->s.eType != ET_MG42_BARREL || !isFree(gun, ent) || now < bot->mountTime || (away > GUN_POST && !named))
 	{
 		return 0;
+	}
+	if (named)
+	{
+		vec3_t forward;
+
+		AngleVectors(gun->s.angles, forward, NULL, NULL); // unless there is something better to look at
+		VectorMA(gun->r.currentOrigin, 1500, forward, watch);
 	}
 	commands = !Team_MustAttack(team) && watches(gun, team, qtrue, watch) ? qtrue : qfalse;
 	// Who only has to hold the map always has somebody behind a gun that looks at what the others need, whatever they are after
 	// just now. That one goes there, and stays. It is somebody near, or who has just come to life: from the front the way back
 	// leads through all the shooting, and most of them fell on it.
 	holds = (has || away < GUN_WALK || now - ent->client->pers.lastSpawnTime < JUST_BORN) && !Team_MustAttack(team) && !bot->attacks && ent->client->sess.playerType != PC_ENGINEER && (commands || watches(gun, team, qfalse, watch)) && !hasGunner(ent, has) && isOurs(gun, team) ? qtrue : qfalse;
+	if (named && !bot->attacks && ent->client->sess.playerType != PC_ENGINEER)
+	{
+		holds = qtrue; // wherever it stands: only one goes, as for every gun
+	}
 	if (away > GUN_WALK && !holds)
 	{
 		return 0;

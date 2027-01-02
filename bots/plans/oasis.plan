@@ -1,0 +1,38 @@
+# Oasis. The Allies take the flag in the Old City, breach its wall and blow up both anti-tank guns.
+# All places come from our own matches: where defenders and attackers killed more than they lost.
+
+# The Axis hold the Old City, and after the breach the ways that lead from it to the guns.
+side axis
+strategy "the old city"
+	stands "the Old City Wall"
+	post fighter 3778 7189 -494 2800 5900 -560
+	post fighter 3504 7202 -488 2500 6400 -560
+	post fighter 4514 6938 -544 3600 6000 -530
+	post fighter 5207 7105 -232 4500 6900 -500
+strategy "the guns"
+	gone "the Old City Wall"
+	post fighter 7324 4418 -480 6780 5544 -480
+	post fighter 7382 4804 -488 6700 6000 -500
+	post fighter 6574 6200 -274 6560 6700 -520
+	post fighter 8416 4897 -487 7300 5600 -480
+	post fighter 9679 4281 -488 9200 3250 -430
+	shell 6592 6300 -530
+	shell 6100 7300 -600
+
+# A mortar makes its kills from far behind for nothing, before the breach and after it. Most of the attackers fall to a few
+# places round the Garrison, which it reaches from the Old City.
+side allies
+strategy "the wall"
+	stands "the Old City Wall"
+	weapon soldier mortar
+	class engineer 2
+strategy "the guns"
+	gone "the Old City Wall"
+	weapon soldier mortar
+	class engineer 2
+	shell 8677 4256 -200
+	shell 7544 5303 -488
+	shell 8102 5608 -447
+	shell 9288 6088 -233
+	post fighter 7257 3529 -455 8100 4700 -450
+	post fighter 7011 3459 -486 7620 4432 -470

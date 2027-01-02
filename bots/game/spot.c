@@ -18,6 +18,7 @@
 #define TOGETHER 500.f // others this near to the mark get their share
 #define SPARES  700.f  // the shells fall this wide
 #define TOO_NEAR 650.f // an enemy this near leaves no time for it
+#define BLIND   0.3f   // how often it is content with a place where nobody is seen
 #define LONGEST 2600   // ms with the glasses up
 #define STEADY  1.3f   // degrees off the mark at most
 
@@ -80,6 +81,20 @@ static qboolean findMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int
 		if (value > most && inView(ent, at, mans ? 220 : 120) && Throw_Spares(ent, at, SPARES))
 		{
 			most = value;
+			VectorCopy(at, out);
+		}
+	}
+	// What the plan of the map names, though nobody is seen there. Not at once: somebody may turn up who is worth more.
+	for (i = 0; most <= 0 && random() < BLIND && i < Plan_Spots(ent->client->sess.sessionTeam, SPOT_SHELL); i++)
+	{
+		vec3_t at;
+		float  away;
+
+		Plan_Spot(ent->client->sess.sessionTeam, SPOT_SHELL, now / 10000 + i, at);
+		away = Distance(at, ent->client->ps.origin);
+		if (away > NEAREST && away < FURTHEST && inView(ent, at, 120) && Throw_Spares(ent, at, SPARES))
+		{
+			most = 1;
 			VectorCopy(at, out);
 		}
 	}

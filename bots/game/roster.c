@@ -169,7 +169,7 @@ static qboolean carriesRifle(const gentity_t *ent, team_t team)
 /// It attacks, and has not won after a time in which quick attacks do.
 static qboolean isHeldUp(team_t team)
 {
-	return Team_MustAttack(team) && level.time - level.startTime > HELD_UP ? qtrue : qfalse;
+	return Team_MustAttack(team) && level.time - level.startTime > HELD_UP && !Plan_Undoes(team, UNDO_MORTAR) ? qtrue : qfalse;
 }
 
 /// A weapon for the class. Most take the ordinary one; the odd ones make a team harder to read.
@@ -195,13 +195,17 @@ weapon_t Roster_PickWeapon(gentity_t *ent, int class, team_t team)
 		{
 			continue;
 		}
+		if (GetWeaponTableData(w)->type & Plan_Weapon(class, team))
+		{
+			return w;
+		}
 		if (GetWeaponTableData(w)->type & WEAPON_TYPE_MORTAR)
 		{
 			if (class == PC_SOLDIER && isHeldUp(team))
 			{
 				return w; // from far behind it reaches those who sit and wait for the others
 			}
-			if (Team_MustAttack(team))
+			if (Team_MustAttack(team) && !Plan_Undoes(team, UNDO_MORTAR))
 			{
 				continue; // while it goes fast, nobody is missed in front
 			}
@@ -227,9 +231,9 @@ void Roster_Rethink(gentity_t *ent)
 
 	if (class < 0 || class == ent->client->sess.latchPlayerType || G_IsClassFull(ent, class, team))
 	{
-		if (ent->client->sess.latchPlayerType == PC_SOLDIER && isHeldUp(team))
+		if ((ent->client->sess.latchPlayerType == PC_SOLDIER && isHeldUp(team)) || Plan_Weapon(ent->client->sess.latchPlayerType, team))
 		{
-			ent->client->sess.latchPlayerWeapon = Roster_PickWeapon(ent, PC_SOLDIER, team); // the mortar, unless somebody has it
+			ent->client->sess.latchPlayerWeapon = Roster_PickWeapon(ent, ent->client->sess.latchPlayerType, team); // the mortar, unless somebody has it
 		}
 		return;
 	}

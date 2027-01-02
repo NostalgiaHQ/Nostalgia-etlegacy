@@ -325,6 +325,24 @@ static qboolean findSmoke(const bot_t *bot, const gentity_t *ent, vec3_t out)
 	int               i, mates = 0;
 	vec3_t            muzzle, place, way;
 
+	// Where the plan of the map wants it, while somebody works there.
+	for (i = 0; i < Plan_Spots(ent->client->sess.sessionTeam, SPOT_SMOKE); i++)
+	{
+		int k;
+
+		Plan_Spot(ent->client->sess.sessionTeam, SPOT_SMOKE, i, out);
+		away = Distance(out, ent->client->ps.origin);
+		for (k = 0; k < level.numConnectedClients && away > SMOKE_NEAR && away < THROW_FAR; k++)
+		{
+			const gentity_t *mate = &g_entities[level.sortedClients[k]];
+
+			if (mate != ent && mate->health > 0 && mate->client->sess.sessionTeam == ent->client->sess.sessionTeam && Distance(mate->client->ps.origin, out) < 900)
+			{
+				return qtrue;
+			}
+		}
+	}
+
 	if (!aim || !aim->spotCount || !bot->attacks)
 	{
 		return qfalse;

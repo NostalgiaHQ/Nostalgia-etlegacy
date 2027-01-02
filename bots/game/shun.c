@@ -34,7 +34,7 @@
 #define SHELLED  430.f   // as far as they scatter and hurt
 #define BARRAGES 4
 
-static navShun_t known[2][MOST + MINES + PLACES + BARRAGES + TRODDEN];
+static navShun_t known[2][MOST + MINES + PLACES + BARRAGES + TRODDEN + PLAN_WAYS];
 static navShun_t deadly[2][PLACES];
 static int       deadlyCount[2];
 static vec3_t    shelled[BARRAGES];
@@ -222,6 +222,7 @@ const navShun_t *Shun_List(const gentity_t *ent, const walk_t *w, int now, int *
 {
 	const int       side = ent->client->sess.sessionTeam == TEAM_ALLIES ? 1 : 0;
 	const navShun_t *trodden;
+	const navShun_t *planned;
 	int             i, ways;
 
 	*count = knownCount[side];
@@ -249,6 +250,11 @@ const navShun_t *Shun_List(const gentity_t *ent, const walk_t *w, int now, int *
 	for (i = 0; i < ways && i < TRODDEN; i++)
 	{
 		known[side][(*count)++] = trodden[i];
+	}
+	planned = Plan_Ways(ent->client->sess.sessionTeam, (int)(ent - g_entities) / 2 % 2, &ways); // the groups of team.c
+	for (i = 0; i < ways; i++)
+	{
+		known[side][(*count)++] = planned[i];
 	}
 	for (i = 0; i < shelledCount; i++)
 	{

@@ -209,7 +209,7 @@ static void lookAtWays(objective_t *aim, int now)
 			continue;
 		}
 		// A place beside it that nobody gets to says nothing about the others.
-		for (i = 0, count = 0; i < aim->spotCount && !(count && whole); i++)
+		for (i = 0, count = 0; i < (Plan_Undoes(team, UNDO_STEADY) ? 1 : aim->spotCount) && !(count && whole); i++)
 		{
 			count = Nav_Path(botNav, feet, aim->spots[i], &who, way, ARRAY_LEN(way), &whole, &length);
 		}
@@ -219,7 +219,7 @@ static void lookAtWays(objective_t *aim, int now)
 		}
 		aim->lost[side] = 0;
 		// A side may start in two places, and its players take the nearer one.
-		if (aim->away[side] >= 0 && length > aim->away[side] * 1.1f && now - aim->nearTime[side] < NEARER)
+		if (aim->away[side] >= 0 && length > aim->away[side] * 1.1f && now - aim->nearTime[side] < NEARER && !Plan_Undoes(team, UNDO_STEADY))
 		{
 			continue;
 		}
@@ -374,6 +374,7 @@ static void chooseMain(team_t team, int now)
 			}
 			value *= Aims_OnTheMove(aim) ? 1.6f : 1;
 		}
+		value *= Plan_Value(team, aim);
 		value /= 1 + aim->away[side] / 12000;
 		if (aim->ent == mind->avoid && now < mind->avoidUntil)
 		{
@@ -471,7 +472,7 @@ static void handOutParts(team_t team)
 	const team_t     holds   = defender();
 	const qboolean   atHome  = hasToMind(team);
 	const int        *first  = holds == team ? raid : atHome ? most : order;
-	const float      share   = holds == TEAM_FREE ? ATTACKERS : holds == team ? DEFENDERS : atHome ? MINDS : ALL_OUT;
+	const float      share   = Plan_Share(team, holds == TEAM_FREE ? ATTACKERS : holds == team ? DEFENDERS : atHome ? MINDS : ALL_OUT);
 	qboolean         taken[MAX_CLIENTS] = { qfalse };
 	int              i, k, all = 0, attack = 0, wanted, left;
 
@@ -582,6 +583,7 @@ static void leadAttack(team_t team, int now)
 		mind->going       = qfalse;
 		mind->gatherSince = mind->emptySince = 0;
 		mind->failures++;
+		Plan_Failed(team);
 		if (mind->failures % TIRED == 0)
 		{
 			mind->way        = rand(); // the ways seem as long as the others' taste says: another one looks the best now
@@ -799,7 +801,7 @@ int Team_NeededClass(const gentity_t *ent, team_t team)
 	{
 		return PC_ENGINEER;
 	}
-	return all > 3 && !medics ? PC_MEDIC : -1;
+	return all > 3 && !medics ? PC_MEDIC : Plan_Class(ent, team);
 }
 
 static qboolean waysKnown(void)
@@ -850,6 +852,7 @@ void Team_Update(int now)
 		// At the start, not before every way is known: the first choice sticks for a while.
 		if (botsLead.integer && (mindOf(team)->kind || waysKnown()))
 		{
+			Plan_Update(team, now);
 			chooseMain(team, now);
 			handOutParts(team);
 			leadAttack(team, now);

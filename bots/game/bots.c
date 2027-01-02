@@ -97,6 +97,7 @@ void Bots_Init(void)
 	Com_Memset(bots, 0, sizeof(bots));
 	Leap_Reset();
 	Team_Reset();
+	Plan_Load();
 	Aims_Reset();
 	Shun_Reset();
 	Call_Reset();
@@ -502,7 +503,7 @@ static void think(int num, int now)
 			bot->sayTime = now + 700 + rand() % 700;
 			sayNeeds(bot, ent, now);
 		}
-		waits = !fighting && !busy && !early && !botsGoal.string[0] && !bot->walk.leap.going && (Team_Waits(bot, ent) || Heavy_Waits(bot, ent, now)) ? qtrue : qfalse;
+		waits = !fighting && !busy && !early && !botsGoal.string[0] && !bot->walk.leap.going && (Team_Waits(bot, ent) || Plan_Waits(bot, ent, now) || Heavy_Waits(bot, ent, now)) ? qtrue : qfalse;
 		if (waits)
 		{
 			// Down, and an eye on where it is about to go.

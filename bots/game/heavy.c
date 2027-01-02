@@ -23,6 +23,7 @@
 #define GUN_HOT       0.8f  // lets it cool from here on
 
 #define TUBE_NEAR     1100.f // of the mortar
+#define SHELLS_TURN   9000   // ms, before it goes on to the next place that the plan names
 #define TUBE_FAR      6600.f // a shell flies 6800
 #define TUBE_POST     7500.f // this far from what the fight is about it stops: those who fight for it are nearer
 #define TUBE_BORED    20000  // ms there without anything to fire at before it moves up
@@ -459,6 +460,21 @@ static qboolean tubeMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int
 			VectorCopy(sight->at, out);
 		}
 	}
+	// Nobody it could hit is known: then at what the plan of the map names, one place after another.
+	for (i = 0; most <= 0 && i < Plan_Spots(ent->client->sess.sessionTeam, SPOT_SHELL); i++)
+	{
+		vec3_t at;
+		float  away, yaw, pitch;
+
+		Plan_Spot(ent->client->sess.sessionTeam, SPOT_SHELL, now / SHELLS_TURN + i, at);
+		away = Distance(at, ent->client->ps.origin);
+		if (away > TUBE_NEAR && away < TUBE_FAR && tubeView(ent, at, &yaw, &pitch) && !(isSet && fabs(AngleNormalize180(yaw - heavy->gunYaw)) > TUBE_ARC)
+		    && !mateSoon(ent, at, TUBE_SPARES, TUBE_FLIES) && Throw_OpenAbove(at) && tubeClear(ent, at, yaw, pitch))
+		{
+			most = 1;
+			VectorCopy(at, out);
+		}
+	}
 	return most > 0 ? qtrue : qfalse;
 }
 
@@ -592,7 +608,7 @@ qboolean Heavy_Waits(bot_t *bot, const gentity_t *ent, int now)
 	const objective_t *aim  = Team_Main(Team_MustAttack(team) ? team : team == TEAM_AXIS ? TEAM_ALLIES : TEAM_AXIS);
 	float             away;
 
-	if (ent->client->sess.playerType != PC_SOLDIER || tubeOf(ent) == WP_NONE || !aim || !aim->spotCount || bot->task.kind == DO_MEND || now < heavy->postUntil
+	if (ent->client->sess.playerType != PC_SOLDIER || tubeOf(ent) == WP_NONE || Plan_Undoes(team, UNDO_MORTAR) || !aim || !aim->spotCount || bot->task.kind == DO_MEND || bot->task.kind == DO_POST || now < heavy->postUntil
 	    || ent->waterlevel > 0 || !Throw_OpenAbove(ent->client->ps.origin))
 	{
 		heavy->postSince = 0;

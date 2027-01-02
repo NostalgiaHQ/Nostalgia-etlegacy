@@ -133,6 +133,7 @@ typedef enum
 	DO_MINE,    ///< lay a mine on the enemy's way
 	DO_ESCORT,  ///< stay with someone: he carries the prize, or asked for it
 	DO_MAN,     ///< take a machine gun that stands on the map
+	DO_POST,    ///< hold a place the plan of this map names
 	DO_KINDS
 } doing_t;
 
@@ -151,7 +152,7 @@ typedef struct
 	vec3_t from[2];      ///< the last bend each side comes round on its way there
 	int wayTime;
 	int lost[2];         ///< how often in a row no way was found, for either side
-	int nearTime[2];           // when away was last found as short as it is
+	int nearTime[2];     ///< when away was last found as short as it is
 	qboolean wasClosed[2]; ///< there was none for long, so if there is one now, somebody opened it
 } objective_t;
 
@@ -162,6 +163,7 @@ typedef struct
 	vec3_t mins, maxs;
 	vec3_t at;           ///< where to go (feet)
 	vec3_t watch;        ///< where to look once there
+	vec3_t watchFrom;    ///< a post: the place the plan named
 	float value;
 	int since, until;    ///< until: when it thinks again
 	int stage;
@@ -433,6 +435,36 @@ qboolean Team_MustAttack(team_t team);
 const objective_t *Team_Main(team_t team);
 /// The main effort of either side.
 qboolean Team_IsMain(team_t team, const objective_t *aim);
+
+// plan.c: what is special about one map. Without a plan for it nothing changes: see bots/plans/README.md
+#define PLAN_WAYS 12
+typedef enum
+{
+	UNDO_MORTAR, ///< an attacker's mortar after five minutes, fired from far behind
+	UNDO_STEADY, ///< the shortest way of the last half minute counts when a main target is chosen
+	UNDO_KINDS
+} undo_t;
+qboolean Plan_Undoes(team_t team, undo_t what);
+typedef enum
+{
+	SPOT_SHELL, ///< where shells and planes are of use though nobody is seen there
+	SPOT_SMOKE, ///< where smoke hides its own side at work
+	SPOT_KINDS
+} spotKind_t;
+qboolean Plan_Spot(team_t team, spotKind_t kind, int which, vec3_t out); ///< counts round and round; qfalse without any
+int Plan_Spots(team_t team, spotKind_t kind);
+void Plan_Load(void);
+void Plan_Update(team_t team, int now);
+void Plan_Failed(team_t team);
+float Plan_Value(team_t team, const objective_t *aim);
+float Plan_Share(team_t team, float usual);
+qboolean Plan_Mans(team_t team, const gentity_t *gun);
+qboolean Plan_Waits(const bot_t *bot, const gentity_t *ent, int now);
+int Plan_Class(const gentity_t *ent, team_t team);
+int Plan_Weapon(int class, team_t team);
+int Plan_Posts(team_t team);
+float Plan_Post(team_t team, int post, int class, vec3_t at, vec3_t watch);
+const navShun_t *Plan_Ways(team_t team, int group, int *count);
 /// The main effort of either side is this near.
 qboolean Team_IsMainPlace(const vec3_t at, float radius);
 /// How much more, or less, an aim matters to this one than to others.

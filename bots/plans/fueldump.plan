@@ -1,0 +1,72 @@
+# Fuel Dump. The Allies take a tank over the bridge and through the tunnel to the Axis base, and blow up the fuel dump.
+# The Axis hold it in three zones and fall back from one to the next as it opens. Their fighters stay where defenders have
+# done best in our own matches, instead of running out to meet the others one by one; engineers are free to mend and defuse.
+# cavedoor_solid are the Tunnel Doors, basedoor_solid the Depot Gates: the tank shoots both open.
+
+side axis
+strategy "the river"
+	stands "cavedoor_solid"
+	man -3616 -1984 990
+	weapon soldier mortar
+	shell -4036 -5650 200
+	shell -3500 -6300 210
+	shell -2900 -6400 220
+	post fighter -4608 -1680 830 -3900 -5000 220
+	post fighter -4552 -1399 800 -3900 -5000 220
+	post fighter -3841 -3116 208 -3950 -5300 220
+	post fighter -4179 -2374 275 -3900 -4500 220
+strategy "before the gates"
+	gone "cavedoor_solid"
+	stands "basedoor_solid"
+	post fighter -9482 -5423 440 -9000 -3300 240
+	post fighter -9515 -4393 178 -8500 -2850 240
+	post fighter -9379 -4213 185 -8500 -2850 240
+	post fighter -9177 -5374 481 -9000 -3300 240
+	post fighter -12294 -4468 545 -10500 -3200 400
+strategy "in the depot"
+	gone "basedoor_solid"
+	post fighter -9482 -5423 440 -9000 -3600 240
+	post fighter -9177 -5374 481 -9000 -3600 240
+	post fighter -12294 -4468 545 -11600 -5000 300
+	post fighter -9804 -7002 204 -9800 -5500 240
+	post fighter -9194 -7298 216 -9800 -5500 240
+
+# Before the bridge stands the attackers lose three for each one they kill, nearly all on the open ground south of it, while
+# a mortar at their own start makes its kills for nothing. So it is there from the beginning, and fires at the far bank also
+# when nobody is seen. Two give cover from the near bank, and smoke hides the builders.
+side allies
+strategy "over the river"
+	stands "cavedoor_solid"
+	weapon soldier mortar
+	class covert 1
+	class engineer 2
+	shell -3841 -3116 208
+	shell -4132 -3381 250
+	shell -3866 -3694 211
+	shell -4179 -2374 275
+	shell -4608 -1680 830
+	smoke -3950 -5000 200
+	smoke -3700 -5900 210
+	post fighter -2160 -7284 215 -3800 -4600 220
+	post fighter -2366 -7134 210 -3800 -4600 220
+strategy "to the gates"
+	gone "cavedoor_solid"
+	stands "basedoor_solid"
+	weapon soldier mortar
+	aim "the Bridge" 0
+	aim "the Foot Bridge" 0
+	shell -9482 -5423 440
+	shell -9515 -4393 178
+	shell -10288 -5250 440
+	post fighter -7767 -1467 443 -9400 -4300 210
+	post fighter -8110 -3221 275 -9400 -5300 440
+strategy "the fuel dump"
+	gone "basedoor_solid"
+	weapon soldier mortar
+	aim "the Bridge" 0
+	aim "the Foot Bridge" 0
+	shell -9482 -5423 440
+	shell -10700 -7000 150
+	shell -11600 -5900 180
+	post fighter -9786 -4745 176 -9800 -6000 240
+	post fighter -8430 -4458 496 -9480 -5400 440

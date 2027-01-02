@@ -37,7 +37,7 @@ typedef struct
 
 const char *Task_Name(doing_t kind)
 {
-	static const char *const names[DO_KINDS] = { "nothing", "build", "blow up", "defuse", "flag", "take", "bring", "return", "press", "ride", "cover", "guard", "revive", "heal", "supply", "mend", "hunt", "mine", "escort", "man" };
+	static const char *const names[DO_KINDS] = { "nothing", "build", "blow up", "defuse", "flag", "take", "bring", "return", "press", "ride", "cover", "guard", "revive", "heal", "supply", "mend", "hunt", "mine", "escort", "man", "hold a post" };
 
 	return names[kind];
 }
@@ -227,7 +227,7 @@ static float worth(const bot_t *bot, const gentity_t *ent, const objective_t *ai
 	{
 		most += MIN(3, Team_Invaders(teamOf(ent), aim)); // as many as come for it
 	}
-	value *= Team_Weight(bot, ent, aim, *kind);
+	value *= Team_Weight(bot, ent, aim, *kind) * (aim->kind == DO_DEFUSE ? 1 : Plan_Value(teamOf(ent), aim));
 	return value / (1 + 1.4f * MAX(0, crowd + 1 - most) / most + (Team_IsMain(teamOf(ent), aim) ? 0.05f : 0.15f) * crowd);
 }
 
@@ -495,6 +495,12 @@ qboolean Task_Holds(const bot_t *bot, const gentity_t *ent)
 		return Mine_Holds(bot, ent);
 	case DO_MAN:
 		return Mount_Holds(bot, ent);
+	case DO_POST:
+	{
+		vec3_t at, watch;
+
+		return Plan_Post(teamOf(ent), task->ent, classOf(ent), at, watch) > 0 && Distance(at, task->watchFrom) < 1 ? qtrue : qfalse; // the strategy may have changed
+	}
 	case DO_ESCORT:
 		return g_entities[task->ent].inuse && g_entities[task->ent].health > 0
 		       && (carries(&g_entities[task->ent]) || Call_Of(task->ent, level.time) == CALL_FOLLOW || Call_Of(task->ent, level.time) == CALL_ENGINEER || leads(&g_entities[task->ent], ent)) ? qtrue : qfalse;
@@ -513,6 +519,31 @@ qboolean Task_Holds(const bot_t *bot, const gentity_t *ent)
 			}
 		}
 		return qfalse;
+	}
+}
+
+/// The places the plan of this map wants held, one of them by each.
+static void addPosts(const bot_t *bot, const gentity_t *ent, choice_t *choices, int *count, int most)
+{
+	int i;
+
+	for (i = 0; i < Plan_Posts(teamOf(ent)); i++)
+	{
+		choice_t choice;
+
+		Com_Memset(&choice, 0, sizeof(choice));
+		choice.kind  = DO_POST;
+		choice.exact = qtrue;
+		choice.ent   = choice.target = i;
+		choice.value = carries(ent) ? 0 : Plan_Post(teamOf(ent), i, classOf(ent), choice.at, choice.watch);
+		if (bot->task.kind == DO_POST && bot->task.ent == i)
+		{
+			choice.value *= KEEP;
+		}
+		if (choice.value > 0 && !others(ent, DO_POST, i))
+		{
+			put(choices, count, most, &choice);
+		}
 	}
 }
 
@@ -553,6 +584,7 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 		put(choices, &count, TRIED, &choice);
 	}
 	addNeeds(bot, ent, choices, &count, TRIED);
+	addPosts(bot, ent, choices, &count, TRIED);
 
 	for (i = 0; i < count && choices[i].value > best; i++)
 	{
@@ -595,7 +627,7 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 			worthIt = choice->exact ? 0 : choice->value * (1 + Distance(at, feet) / choice->far) / (1 + length / choice->far);
 			if (choice->exact)
 			{
-				worthIt = choice->value / (1 + length / (choice->kind == DO_MAN ? FAR : FAR * 0.4f)); // a comrade far away is someone else's
+				worthIt = choice->value / (1 + length / (choice->kind == DO_MAN || choice->kind == DO_POST ? FAR : FAR * 0.4f)); // a comrade far away is someone else's
 			}
 			worthIt *= safe;
 			if (worthIt > value)
@@ -660,8 +692,11 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 		}
 		else
 		{
-			VectorCopy(choice->kind == DO_MAN ? choice->watch : bestAt, task->watch);
-			task->watch[2] += choice->kind == DO_MAN ? 0 : 24;
+			const qboolean knows = choice->kind == DO_MAN || choice->kind == DO_POST ? qtrue : qfalse;
+
+			VectorCopy(knows ? choice->watch : bestAt, task->watch);
+			task->watch[2] += knows ? 0 : 24;
+			VectorCopy(bestAt, task->watchFrom);
 		}
 		task->until = now + ((task->kind == DO_GUARD || task->kind == DO_COVER) && !(choice->aim && choice->aim->kind == DO_RIDE) ? STAY : 4000) + rand() % 2000;
 		return qtrue;
