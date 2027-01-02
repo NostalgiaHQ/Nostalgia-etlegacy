@@ -300,7 +300,7 @@ static void followTask(bot_t *bot, gentity_t *ent, int now)
 		if (bot->attacks && Team_Main(ent->client->sess.sessionTeam) && Team_Main(ent->client->sess.sessionTeam)->ent == bot->task.ent && bot->walk.who.spread > 0)
 		{
 			bot->walk.who.taste  = Team_Way(bot, ent);
-			bot->walk.who.spread = 0.7f;
+			bot->walk.who.spread = 0.25f; // what parts the groups is Team_Trodden
 		}
 		Walk_To(&bot->walk, ent, bot->task.at, now);
 		bot->arrived = qfalse;

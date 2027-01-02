@@ -34,7 +34,7 @@
 #define SHELLED  430.f   // as far as they scatter and hurt
 #define BARRAGES 4
 
-static navShun_t known[2][MOST + MINES + PLACES + BARRAGES];
+static navShun_t known[2][MOST + MINES + PLACES + BARRAGES + TRODDEN];
 static navShun_t deadly[2][PLACES];
 static int       deadlyCount[2];
 static vec3_t    shelled[BARRAGES];
@@ -220,8 +220,9 @@ void Shun_Update(int now)
 
 const navShun_t *Shun_List(const gentity_t *ent, const walk_t *w, int now, int *count)
 {
-	const int side = ent->client->sess.sessionTeam == TEAM_ALLIES ? 1 : 0;
-	int       i;
+	const int       side = ent->client->sess.sessionTeam == TEAM_ALLIES ? 1 : 0;
+	const navShun_t *trodden;
+	int             i, ways;
 
 	*count = knownCount[side];
 	if (now < w->shunUntil)
@@ -243,6 +244,11 @@ const navShun_t *Shun_List(const gentity_t *ent, const walk_t *w, int now, int *
 	{
 		Com_Memcpy(&known[side][*count], deadly[side], sizeof(navShun_t) * deadlyCount[side]);
 		*count += deadlyCount[side];
+	}
+	trodden = Team_Trodden(&bots[ent - g_entities], ent, &ways);
+	for (i = 0; i < ways && i < TRODDEN; i++)
+	{
+		known[side][(*count)++] = trodden[i];
 	}
 	for (i = 0; i < shelledCount; i++)
 	{

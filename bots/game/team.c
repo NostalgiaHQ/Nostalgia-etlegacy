@@ -17,7 +17,11 @@
 #define FRESH      7000    // looks at the way to an aim again after this long
 #define ATTACKERS  0.65f   // of a side that has something main to do, when the map does not say who defends
 #define ALL_OUT    0.9f    // of the side that loses when the time is up
+#define MINDS      0.75f   // and when it has something of its own to look after
 #define DEFENDERS  0.25f   // the side that only has to hold
+#define SAVES      1200.f  // a flag that makes the way shorter by this much is worth taking before what comes next
+#define SAVED      2500.f  // and by this much more, twice as much worth
+#define ROUNDABOUT 1.3f    // ways are longer than the crow flies
 #define INVADES    900.f   // an enemy this near to an aim is there for it
 #define DECIDES    90.f    // worth this much, it ends the map or opens the way to that: somebody stays with it
 #define SEEN       8000    // ms: for so long a side knows of someone one of them saw
@@ -30,6 +34,12 @@
 #define AVOIDED    60000   // ms
 #define TICKS      5.f
 #define PRIZE      2.4f
+#define DONE       0.25f   // what a vehicle is still worth once the way it was for lies open
+#define TROD_EVERY 300.f   // one this often
+#define TROD_WIDE  200.f
+#define TROD_DEAR  200.f   // the second group finds each of them this much further: it goes round unless that is twice as far
+#define TROD_START 700.f   // where they start and where they arrive all go the same way
+#define TROD_END   600.f
 #define STICKS     60000   // ms for which only something far better changes its mind
 
 typedef struct
@@ -46,6 +56,8 @@ typedef struct
 } mind_t;
 
 static mind_t minds[2];
+static navShun_t trodden[2][TRODDEN];
+static int       troddenCount[2];
 static int    nextTime, nextAim;
 static vmCvar_t botsLead; // 0 for tests: each for itself, as before there was a mind
 
@@ -68,6 +80,7 @@ static team_t otherTeam(team_t team)
 void Team_Reset(void)
 {
 	Com_Memset(minds, 0, sizeof(minds));
+	troddenCount[0] = troddenCount[1] = 0;
 	minds[0].way = rand();
 	minds[1].way = rand();
 	nextTime     = nextAim = 0;
@@ -115,6 +128,48 @@ int Team_Wave(team_t team)
 	return every - since;
 }
 
+/// Keeps the way to the main effort: one group takes it, and the other looks for another.
+static void noteWay(int side, const vec3_t start, const navCorner_t *way, int count)
+{
+	vec3_t at;
+	float  gone = 0, next = TROD_START;
+	int    i;
+
+	VectorCopy(start, at);
+	for (i = 0, troddenCount[side] = 0; i < count; i++)
+	{
+		const float part = Distance(at, way[i].at);
+
+		for (; next <= gone + part && troddenCount[side] < TRODDEN && part > 0; next += TROD_EVERY)
+		{
+			navShun_t *place = &trodden[side][troddenCount[side]];
+			vec3_t    on;
+
+			VectorSubtract(way[i].at, at, on);
+			VectorMA(at, (next - gone) / part, on, on);
+			if (Distance(on, way[count - 1].at) > TROD_END)
+			{
+				VectorCopy(on, place->at);
+				place->radius = TROD_WIDE;
+				place->dear   = TROD_DEAR;
+				troddenCount[side]++;
+			}
+		}
+		gone += part;
+		VectorCopy(way[i].at, at);
+	}
+}
+
+const navShun_t *Team_Trodden(const bot_t *bot, const gentity_t *ent, int *count)
+{
+	const team_t      team  = ent->client->sess.sessionTeam;
+	const objective_t *main = Team_Main(team);
+	const int         side  = team == TEAM_ALLIES ? 1 : 0;
+
+	*count = bot->attacks && main && main->ent == bot->task.ent && Team_Way(bot, ent) % 2 ? troddenCount[side] : 0;
+	return trodden[side];
+}
+
 /// How far an aim is for each side, and from where each comes to it: the last bend of the way before it.
 static void lookAtWays(objective_t *aim, int now)
 {
@@ -134,7 +189,8 @@ static void lookAtWays(objective_t *aim, int now)
 		// Not every place to start from has a way: only after a few looks without one there is none.
 		if (!first && ++aim->lost[side] > 3)
 		{
-			aim->away[side] = -1;
+			aim->away[side]      = -1;
+			aim->wasClosed[side] = qtrue;
 		}
 		if (first)
 		{
@@ -156,6 +212,10 @@ static void lookAtWays(objective_t *aim, int now)
 		}
 		aim->away[side] = length;
 		aim->lost[side] = 0;
+		if (aim == Team_Main(team))
+		{
+			noteWay(side, feet, way, count);
+		}
 		VectorCopy(way[0].at, aim->from[side]);
 		for (i = count - 1; i > 0; i--)
 		{
@@ -227,6 +287,41 @@ static qboolean isGuess(team_t team)
 	return qtrue;
 }
 
+/// Who holds a flag starts there. How much nearer that brings the side to what it wants most: 1 for not at all.
+static float flagGain(const objective_t *flag, team_t team)
+{
+	const int         side = team == TEAM_ALLIES ? 1 : 0;
+	const objective_t *next = NULL;
+	float             most  = 0, saved;
+	int               i;
+
+	for (i = 0; i < aimCount; i++)
+	{
+		const objective_t *aim  = &aims[i];
+		const float       value = aim->value * (Aims_Blocked(aim) || Aims_HasToWait(aim) ? 0.4f : 1) / (1 + MAX(0, aim->away[side]) / 12000);
+
+		if (aim->team == team && aim->spotCount && aim->away[side] >= 0 && (aim->kind == DO_BLOW || aim->kind == DO_TAKE || aim->kind == DO_BUILD || aim->kind == DO_RIDE) && value > most)
+		{
+			most = value;
+			next = aim;
+		}
+	}
+	if (!next || !flag->spotCount)
+	{
+		return 1;
+	}
+	saved = next->away[side] - Distance(flag->spots[0], next->spots[0]) * ROUNDABOUT;
+	return saved < SAVES ? 1 : 1.6f + MIN(1, (saved - SAVES) / SAVED);
+}
+
+/// What ends the map was out of reach, and now there is a way to it: the vehicle and the doors have done their part.
+static qboolean isOpened(const objective_t *aim, team_t team)
+{
+	const int side = team == TEAM_ALLIES ? 1 : 0;
+
+	return aim->team == team && aim->kind == DO_BLOW && aim->value >= DECIDES && aim->spotCount && aim->away[side] >= 0 && aim->wasClosed[side] && !Aims_OpensWay(aim) ? qtrue : qfalse;
+}
+
 static void chooseMain(team_t team, int now)
 {
 	mind_t            *mind = mindOf(team);
@@ -234,11 +329,20 @@ static void chooseMain(team_t team, int now)
 	const qboolean    guess = isGuess(team);
 	const objective_t *best = NULL;
 	float             most  = 30; // a machine gun nest is nobody's main effort
+	qboolean          opened = qfalse, rides = qfalse, takes = qfalse;
 	int               i;
 
+	for (i = 0; i < aimCount && Team_MustAttack(team); i++)
+	{
+		opened = opened || isOpened(&aims[i], team) ? qtrue : qfalse;
+		rides  = rides || (aims[i].team == team && Aims_IsVehicle(&aims[i])) ? qtrue : qfalse;
+		takes  = takes || (aims[i].team == team && aims[i].kind == DO_TAKE) ? qtrue : qfalse;
+	}
+	opened = opened && rides && !takes ? qtrue : qfalse; // without a vehicle, or with something to steal, a door that can be reached is only one more door
 	for (i = 0; i < aimCount; i++)
 	{
 		const objective_t *aim = &aims[i];
+		const float       gain  = aim->team == team && aim->kind == DO_FLAG && Team_MustAttack(team) ? flagGain(aim, team) : 1;
 		float             value = aim->value;
 
 		if (aim->team != team || !aim->spotCount || aim->away[side] < 0 || aim->kind == DO_DEFUSE || aim->kind == DO_BRING || aim->kind == DO_RETURN)
@@ -264,9 +368,14 @@ static void chooseMain(team_t team, int now)
 		}
 		if (aim->kind == DO_FLAG && !(aim->ent == mind->ent && aim->kind == mind->kind))
 		{
-			value /= 1 + 0.5f * mind->flags; // it goes to and fro: taking it once more is not what wins
+			value /= 1 + (gain > 1 ? 0.2f : 0.5f) * mind->flags; // it goes to and fro: taking it once more is not what wins
 		}
-		if (aim->kind == DO_TAKE)
+		value *= gain;
+		if (opened && Aims_IsVehicle(aim))
+		{
+			value *= DONE;
+		}
+		if (aim->kind == DO_TAKE || (opened && isOpened(aim, team)))
 		{
 			value *= PRIZE; // there is a way to it: whatever had to be opened for it has done its part
 		}
@@ -305,13 +414,34 @@ static void chooseMain(team_t team, int now)
 	}
 }
 
+/// A side that has to attack may have something of its own that it can't win without, and that the others can blow up.
+static qboolean hasToMind(team_t team)
+{
+	int i;
+
+	for (i = 0; i < aimCount && Team_MustAttack(team); i++)
+	{
+		if (aims[i].team != team && aims[i].kind == DO_BLOW && aims[i].value >= DECIDES)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 /// Who goes for the main effort, and who holds. Hands, a medic and guns go together; nobody changes without need.
 static void handOutParts(team_t team)
 {
+	// Who only has to hold needs its engineers at home.
+	static const int raid[]  = { PC_COVERTOPS, PC_MEDIC, PC_FIELDOPS, PC_SOLDIER, PC_MEDIC, PC_COVERTOPS, PC_FIELDOPS, PC_SOLDIER, PC_MEDIC, PC_ENGINEER };
+	// And who has something at home to mind leaves an engineer and a soldier there.
+	static const int most[]  = { PC_ENGINEER, PC_MEDIC, PC_FIELDOPS, PC_MEDIC, PC_COVERTOPS, PC_FIELDOPS, PC_MEDIC, PC_SOLDIER, PC_ENGINEER, PC_COVERTOPS };
 	static const int order[] = { PC_ENGINEER, PC_MEDIC, PC_ENGINEER, PC_SOLDIER, PC_FIELDOPS, PC_COVERTOPS, PC_MEDIC, PC_ENGINEER, PC_SOLDIER, PC_FIELDOPS };
 	const mind_t     *mind   = mindOf(team);
 	const team_t     holds   = defender();
-	const float      share   = holds == TEAM_FREE ? ATTACKERS : holds == team ? DEFENDERS : ALL_OUT;
+	const qboolean   atHome  = hasToMind(team);
+	const int        *first  = holds == team ? raid : atHome ? most : order;
+	const float      share   = holds == TEAM_FREE ? ATTACKERS : holds == team ? DEFENDERS : atHome ? MINDS : ALL_OUT;
 	qboolean         taken[MAX_CLIENTS] = { qfalse };
 	int              i, k, all = 0, attack = 0, wanted, left;
 
@@ -333,7 +463,7 @@ static void handOutParts(team_t team)
 	{
 		for (i = 0; i < level.maxclients; i++)
 		{
-			if (bots[i].ours && !taken[i] && g_entities[i].client && g_entities[i].client->sess.sessionTeam == team && g_entities[i].client->sess.playerType == order[k % ARRAY_LEN(order)])
+			if (bots[i].ours && !taken[i] && g_entities[i].client && g_entities[i].client->sess.sessionTeam == team && g_entities[i].client->sess.playerType == first[k % ARRAY_LEN(order)])
 			{
 				taken[i] = qtrue;
 				left--;
@@ -451,7 +581,7 @@ qboolean Team_Waits(const bot_t *bot, const gentity_t *ent)
 	float             away;
 	trace_t           tr;
 
-	if (!aim || mind->going || !bot->attacks || bot->task.ent != mind->ent || mind->kind == DO_RIDE || bot->enemy >= 0 || ent->waterlevel > 1
+	if (!aim || mind->going || (mind->kind == DO_FLAG && mind->flags <= 1) || !bot->attacks || bot->task.ent != mind->ent || mind->kind == DO_RIDE || bot->enemy >= 0 || ent->waterlevel > 1
 	    || (bot->task.kind == DO_BUILD && !contested(aim, ent->client->sess.sessionTeam))
 	    || (bot->task.kind != DO_BUILD && bot->task.kind != DO_BLOW && bot->task.kind != DO_COVER && bot->task.kind != DO_TAKE && bot->task.kind != DO_FLAG))
 	{
@@ -468,6 +598,39 @@ qboolean Team_Waits(const bot_t *bot, const gentity_t *ent)
 	See_Eyes(ent, eyes);
 	trap_Trace(&tr, eyes, NULL, NULL, middle, ent->s.number, CONTENTS_SOLID);
 	return tr.fraction < 0.9f || away < TOO_NEAR + 200 ? qtrue : qfalse; // not where they are seen from there
+}
+
+/// What ends the map or opens the way to that, as far as the other side can get there. When no way to any of these is known,
+/// all of them count: people find ways that the bots don't know of.
+static qboolean endsIt(team_t team, const objective_t *aim)
+{
+	const int enemy = team == TEAM_ALLIES ? 0 : 1;
+	int       i;
+
+	if (aim->team == team || (aim->kind != DO_BLOW && aim->kind != DO_TAKE) || aim->value < DECIDES)
+	{
+		return qfalse;
+	}
+	if (Team_MustAttack(team))
+	{
+		return aim->kind == DO_BLOW ? qtrue : qfalse; // it can't win without this
+	}
+	for (i = 0; i < aimCount && aim->away[enemy] < 0; i++)
+	{
+		if (aims[i].team != team && (aims[i].kind == DO_BLOW || aims[i].kind == DO_TAKE) && aims[i].value >= DECIDES && aims[i].away[enemy] >= 0)
+		{
+			return qfalse;
+		}
+	}
+	return qtrue;
+}
+
+/// Engineers and soldiers of a side that only has to hold stay with what would end the map, wherever the fight is.
+static qboolean keeps(const bot_t *bot, const gentity_t *ent)
+{
+	const int class = ent->client->sess.playerType;
+
+	return !bot->attacks && (class == PC_ENGINEER || class == PC_SOLDIER) ? qtrue : qfalse;
 }
 
 /// The other side's charge ticks: what it would bring down says how much that matters, and it has to be stopped in time.
@@ -502,6 +665,18 @@ float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim
 	{
 		return alarm(ent, aim, kind);
 	}
+	if (aim->team == team && aim->kind == DO_BUILD && Aims_IsNest(aim) && defender() == team && ent->client->sess.playerType == PC_ENGINEER)
+	{
+		return 9; // who holds a place begins with its machine guns. One of them does it: others() sees to that
+	}
+	if (aim->team == team && kind == DO_BLOW && aim->value < 30 && bot->attacks && (ent->client->sess.playerType == PC_COVERTOPS || groupOf(ent)) && Mount_IsManned(team, aim->mins, aim->maxs))
+	{
+		return 8; // who mans it holds up everybody: one with a charge goes and blows it up
+	}
+	if (aim->team == team && Aims_IsCrossing(aim) && Team_MustAttack(team) && ent->client->sess.playerType == PC_ENGINEER)
+	{
+		return 7; // before anything else, and by one of them: whoever holds one way can't hold two
+	}
 	if (aim->team == team && ours && aim->kind != DO_DEFUSE && aim->kind != DO_BRING && aim->kind != DO_RETURN)
 	{
 		const qboolean hands = ent->client->sess.playerType == PC_ENGINEER && (ours->kind == DO_BUILD || ours->kind == DO_BLOW) ? qtrue : qfalse;
@@ -515,13 +690,21 @@ float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim
 		{
 			return 2.6f;
 		}
+		if (ours->kind == DO_FLAG && aim->kind == DO_BUILD && ent->client->sess.playerType == PC_ENGINEER)
+		{
+			return 2; // the others take the flag: meanwhile it builds what will be of use
+		}
 		return aim == ours ? (bot->attacks ? (hands ? 2.6f : 1.8f) : 0.6f) : bot->attacks ? (hands ? 0.5f : 0.75f) : 1;
 	}
 	if (kind == DO_GUARD)
 	{
 		const int      there = Team_MustAttack(team) ? 0 : Team_Invaders(team, aim);
-		const qboolean ends  = !Team_MustAttack(team) && (aim->kind == DO_BLOW || aim->kind == DO_TAKE) && aim->value >= DECIDES && aim->away[team == TEAM_ALLIES ? 0 : 1] >= 0 ? qtrue : qfalse;
+		const qboolean ends  = endsIt(team, aim);
 
+		if (ends && keeps(bot, ent))
+		{
+			return 3.2f * (1 + 0.3f * MIN(4, there));
+		}
 		return (aim == theirs ? 1.5f : ends ? 1.2f : there ? 1 : 0.7f) * (bot->attacks ? 0.5f : 1.2f) * (1 + 0.3f * MIN(4, there));
 	}
 	return 1;
@@ -580,6 +763,16 @@ int Team_NeededClass(const gentity_t *ent, team_t team)
 	return all > 3 && !medics ? PC_MEDIC : -1;
 }
 
+static qboolean waysKnown(void)
+{
+	int i;
+
+	for (i = 0; i < aimCount && aims[i].wayTime; i++)
+	{
+	}
+	return i == aimCount ? qtrue : qfalse;
+}
+
 void Team_Update(int now)
 {
 	int side;
@@ -610,7 +803,8 @@ void Team_Update(int now)
 	{
 		const team_t team = side ? TEAM_ALLIES : TEAM_AXIS;
 
-		if (botsLead.integer)
+		// At the start, not before every way is known: the first choice sticks for a while.
+		if (botsLead.integer && (mindOf(team)->kind || waysKnown()))
 		{
 			chooseMain(team, now);
 			handOutParts(team);

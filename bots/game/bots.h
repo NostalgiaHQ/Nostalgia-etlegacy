@@ -151,6 +151,7 @@ typedef struct
 	vec3_t from[2];      ///< the last bend each side comes round on its way there
 	int wayTime;
 	int lost[2];         ///< how often in a row no way was found, for either side
+	qboolean wasClosed[2]; ///< there was none for long, so if there is one now, somebody opened it
 } objective_t;
 
 typedef struct
@@ -175,6 +176,9 @@ typedef struct
 	qboolean held;   ///< the pin is out
 	qboolean aside;  ///< a comrade came in the way: it goes somewhere else
 	vec3_t at;       ///< where it should come to rest
+	int mark;        ///< the player a rifle grenade is meant for, or -1
+	float off[2];    ///< how far off it aims that one, in degrees
+	int aimTime;     ///< when it last worked out the shot anew
 	int nextTime;
 } toss_t;
 
@@ -312,6 +316,8 @@ int Fight_Ammo(const gentity_t *ent, weapon_t weapon);
 /// Both together. The game keeps what has no clip among the rounds.
 int Fight_Held(const gentity_t *ent, weapon_t weapon);
 
+/// What an engineer with grenades for the rifle has in hand while nobody is about, or WP_NONE: no such rifle, no charge.
+weapon_t Throw_Carries(const bot_t *bot, const gentity_t *ent);
 /// Throws a grenade when one is of use. Returns qtrue while it has one in hand; nothing else fits in between.
 qboolean Throw_Think(bot_t *bot, const gentity_t *ent, usercmd_t *cmd, int now);
 /// The soldier's rocket and machine gun. Returns qtrue while it is busy with one and must not walk.
@@ -327,6 +333,8 @@ qboolean Spot_Think(bot_t *bot, gentity_t *ent, usercmd_t *cmd, int now);
 
 /// It is behind a machine gun of the map.
 qboolean Mount_Mans(const gentity_t *ent);
+/// It lies behind a gun it has set up, or is behind one of the map: it goes nowhere.
+qboolean Mount_StaysPut(const gentity_t *ent);
 /// Where that one's rounds come from.
 void Mount_Muzzle(const gentity_t *ent, vec3_t out);
 /// A machine gun of the map, with one of the other side behind it, commands this place (feet). @p muzzle may be NULL.
@@ -370,6 +378,15 @@ qboolean Aims_HasToWait(const objective_t *aim);
 qboolean Aims_Blocked(const objective_t *aim);
 /// It is about riding a vehicle, or repairing it.
 qboolean Aims_IsVehicle(const objective_t *aim);
+/// It is about building one of the map's machine gun nests.
+qboolean Aims_IsNest(const objective_t *aim);
+#define TRODDEN 24 ///< places along that way at most
+/// The way the first group of a side takes to its main effort, for one of the second group: it looks for another.
+const navShun_t *Team_Trodden(const bot_t *bot, const gentity_t *ent, int *count);
+/// Somebody of the other side is behind the gun whose nest is there.
+qboolean Mount_IsManned(team_t team, const vec3_t mins, const vec3_t maxs);
+/// A bridge to be built: an engineer goes ahead and does it, before the vehicle is there.
+qboolean Aims_IsCrossing(const objective_t *aim);
 /// What is to be blown up stands in a vehicle's way.
 qboolean Aims_OpensWay(const objective_t *aim);
 /// Somebody has just used this switch: nobody needs to for a while.

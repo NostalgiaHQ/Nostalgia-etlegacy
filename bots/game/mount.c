@@ -20,11 +20,20 @@
 #define HOT         200    // of 255: lets it cool before it jams
 #define COOLED      110
 #define AGAIN       12000  // ms before it takes one again that it has just left
+#define KNOWN       30000  // ms: who lies behind a gun is still there
+#define LYING_ARC   24.f   // degrees to either side
+#define POSTED      420.f  // what it is worth to keep one there
+#define ITS_NEST    450.f  // the materials for a nest lie this near to its gun, a storey below at times
 #define PRESSES     6      // tries to take hold of it this often
 
 qboolean Mount_Mans(const gentity_t *ent)
 {
 	return ent->client->ps.persistant[PERS_HWEAPON_USE] && ent->active ? qtrue : qfalse;
+}
+
+qboolean Mount_StaysPut(const gentity_t *ent)
+{
+	return Mount_Mans(ent) || GetWeaponTableData(ent->client->ps.weapon)->type & WEAPON_TYPE_SET ? qtrue : qfalse;
 }
 
 static void report(const gentity_t *ent, const char *what, int now)
@@ -127,6 +136,57 @@ static qboolean watches(const gentity_t *gun, team_t team, qboolean onlyMain, ve
 	return qfalse;
 }
 
+/// Somebody of this side saw that one not long ago.
+static qboolean isKnown(team_t team, int num)
+{
+	int i;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (bots[i].ours && g_entities[i].client && g_entities[i].client->sess.sessionTeam == team && bots[i].sight[num].seenTime && level.time - bots[i].sight[num].seenTime < KNOWN)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+/// A machine gun somebody has set up lying down holds that place, and this side knows of it.
+static qboolean liesBefore(team_t team, const vec3_t body, vec3_t muzzle)
+{
+	int i;
+
+	for (i = 0; i < level.numConnectedClients; i++)
+	{
+		const int       num    = level.sortedClients[i];
+		const gentity_t *other = &g_entities[num];
+		vec3_t          from, way, angles;
+		trace_t         tr;
+
+		if (other->health <= 0 || other->client->sess.sessionTeam == team || (other->client->ps.weapon != WP_MOBILE_MG42_SET && other->client->ps.weapon != WP_MOBILE_BROWNING_SET) || !isKnown(team, num))
+		{
+			continue;
+		}
+		See_Eyes(other, from);
+		VectorSubtract(body, from, way);
+		vectoangles(way, angles);
+		if (VectorLength(way) > GUN_WORTH || fabs(AngleNormalize180(angles[YAW] - other->client->ps.viewangles[YAW])) > LYING_ARC)
+		{
+			continue;
+		}
+		trap_Trace(&tr, from, NULL, NULL, body, num, CONTENTS_SOLID);
+		if (tr.fraction == 1.f)
+		{
+			if (muzzle)
+			{
+				VectorCopy(from, muzzle);
+			}
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 qboolean Mount_Commands(team_t team, const vec3_t at, vec3_t muzzle)
 {
 	const vec3_t body = { at[0], at[1], at[2] + 44 };
@@ -147,6 +207,26 @@ qboolean Mount_Commands(team_t team, const vec3_t at, vec3_t muzzle)
 		}
 		return qtrue;
 	}
+	return liesBefore(team, body, muzzle);
+}
+
+qboolean Mount_IsManned(team_t team, const vec3_t mins, const vec3_t maxs)
+{
+	vec3_t middle;
+	int    i;
+
+	VectorAdd(mins, maxs, middle);
+	VectorScale(middle, 0.5f, middle);
+	for (i = MAX_CLIENTS; i < level.num_entities; i++)
+	{
+		const gentity_t *gun = &g_entities[i];
+
+		if (gun->inuse && gun->s.eType == ET_MG42_BARREL && gun->active && gun->r.ownerNum < MAX_CLIENTS && g_entities[gun->r.ownerNum].client
+		    && g_entities[gun->r.ownerNum].client->sess.sessionTeam != team && Distance(gun->s.pos.trBase, middle) < ITS_NEST)
+		{
+			return qtrue;
+		}
+	}
 	return qfalse;
 }
 
@@ -161,6 +241,21 @@ static qboolean standBehind(const gentity_t *gun, vec3_t out)
 	return Nav_Place(botNav, at, 30, out) && fabs(out[2] - at[2]) < 48 ? qtrue : qfalse;
 }
 
+/// Somebody else of this side is behind a gun of the map, or on the way to one.
+static qboolean hasGunner(const gentity_t *ent)
+{
+	int i;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (bots[i].ours && bots[i].alive && &g_entities[i] != ent && bots[i].task.kind == DO_MAN && g_entities[i].client->sess.sessionTeam == ent->client->sess.sessionTeam)
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand, vec3_t watch, int now)
 {
 	const gentity_t *gun = &g_entities[num];
@@ -170,14 +265,17 @@ float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand,
 	const float     away  = Distance(gun->r.currentOrigin, ent->client->ps.origin);
 	float           value = 0;
 	int             i, seen = 0;
-	qboolean        commands;
+	qboolean        commands, holds;
 
 	if (gun->s.eType != ET_MG42_BARREL || !isFree(gun, ent) || now < bot->mountTime || away > GUN_WORTH)
 	{
 		return 0;
 	}
 	commands = !Team_MustAttack(team) && watches(gun, team, qtrue, watch) ? qtrue : qfalse;
-	if (away > GUN_WALK && (!commands || bot->enemy >= 0))
+	// Who only has to hold the map always has somebody behind a gun that looks at what the others need, whatever they are after
+	// just now. That one goes there, and stays.
+	holds = !Team_MustAttack(team) && !bot->attacks && ent->client->sess.playerType != PC_ENGINEER && (commands || watches(gun, team, qfalse, watch)) && !hasGunner(ent) ? qtrue : qfalse;
+	if (away > GUN_WALK && !holds && (!commands || bot->enemy >= 0))
 	{
 		return 0;
 	}
@@ -205,6 +303,7 @@ float Mount_Value(const bot_t *bot, const gentity_t *ent, int num, vec3_t stand,
 	{
 		value = 80;
 	}
+	value = holds ? MAX(value, POSTED) : value;
 	if (value <= 0 || !standBehind(gun, stand))
 	{
 		return 0;

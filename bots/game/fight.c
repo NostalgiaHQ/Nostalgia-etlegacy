@@ -26,6 +26,7 @@
 #define HEAD_FAR    1800.f // the best aim for the head up to this far, the others less: who misses a head far away hits nothing
 #define NECK        3.f    // below the middle of the head: what goes low still hits
 #define FINE        700.f
+#define AT_IT       140.f // as near as one has to be to a charge to defuse it, and a little more
 #define SWITCH      1.35f // another enemy has to matter this much more to change over
 
 /// What keeps one from firing at the enemy it sees.
@@ -152,6 +153,10 @@ weapon_t Fight_Weapon(const gentity_t *ent, float distance)
 			{
 				value += 5;
 			}
+			else if (GetWeaponTableData(ent->client->ps.weapon)->type & WEAPON_TYPE_RIFLENADE && GetWeaponTableData(ent->client->ps.weapon)->weapAlts == w)
+			{
+				value *= distance < FINE ? 0.35f : 0.7f; // the grenade has to come off it first: two seconds
+			}
 		}
 		if (value > most)
 		{
@@ -181,13 +186,17 @@ static float threat(const bot_t *bot, const gentity_t *ent, int num, int now)
 	{
 		value *= 1.2f;
 	}
-	if (Mount_Mans(other))
+	if (Mount_StaysPut(other))
 	{
-		value *= 1.8f; // stands still, and does the most harm
+		value *= distance > FINE ? 3.2f : 1.8f; // stands still, and does the most harm, from far away above all
 	}
 	if ((bot->task.kind == DO_COVER || bot->task.kind == DO_GUARD) && (other->client->ps.weapon == WP_PLIERS || other->client->ps.weapon == WP_DYNAMITE) && Act_Within(other, bot->task.mins, bot->task.maxs))
 	{
 		value *= 2.5f; // has his hands on what this one is there for
+	}
+	else if (bot->task.kind == DO_COVER && Distance(other->client->ps.origin, bot->task.watch) < AT_IT)
+	{
+		value *= 3; // right at the charge it has to keep them from
 	}
 	return num == bot->enemy ? value * SWITCH : value;
 }
@@ -386,7 +395,8 @@ static void takeWeapon(const bot_t *bot, const gentity_t *ent, qboolean fighting
 {
 	const skill_t  *skill = Skill_Get(bot->level);
 	const float    distance = bot->enemy >= 0 ? Distance(ent->client->ps.origin, bot->sight[bot->enemy].at) : 800;
-	const weapon_t weapon   = Fight_Weapon(ent, fighting ? distance : 1000);
+	const weapon_t carries  = fighting || bot->enemy >= 0 ? WP_NONE : Throw_Carries(bot, ent);
+	const weapon_t weapon   = carries != WP_NONE ? carries : Fight_Weapon(ent, fighting ? distance : 1000);
 
 	if (weapon == WP_NONE)
 	{

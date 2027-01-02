@@ -12,6 +12,9 @@
  */
 #include "bots.h"
 
+#define RIDERS 3      // as many right at a vehicle, the others round it
+#define LEFT   900.f  // a vehicle this far from who covers it has driven on
+#define APART  230.f  // between two who stand and watch
 #define FAR       2600.f // this far away something is worth half as much
 #define KEEP      1.3f   // what it does already counts this much more
 #define TRIED     5      // looks for a way to this many of the best things
@@ -192,9 +195,13 @@ static float worth(const bot_t *bot, const gentity_t *ent, const objective_t *ai
 			value *= 1.1f;
 		}
 	}
-	else if (aim->kind == DO_RIDE && class == PC_ENGINEER)
+	else if (aim->kind == DO_RIDE)
 	{
-		value *= 0.7f; // it repairs instead
+		value *= class == PC_ENGINEER ? 0.7f : 1; // it repairs instead
+		if (others(ent, DO_RIDE, aim->ent) >= RIDERS)
+		{
+			*kind = DO_COVER; // one makes it go: all of them beside it would fall to one shell
+		}
 	}
 	crowd  = others(ent, *kind, aim->ent) + peopleAt(ent, *kind, aim);
 	if (*kind == DO_PRESS && crowd >= wanted[DO_PRESS])
@@ -211,7 +218,7 @@ static float worth(const bot_t *bot, const gentity_t *ent, const objective_t *ai
 		}
 		crowd = stick && Team_IsMain(teamOf(ent), aim) ? 0 : crowd; // the more the better
 	}
-	most   = wanted[*kind] + (Team_IsMain(teamOf(ent), aim) && *kind == DO_BUILD ? 1 : 0) + (Team_IsMain(teamOf(ent), aim) && (*kind == DO_COVER || *kind == DO_GUARD || *kind == DO_RIDE) ? 3 : 0);
+	most   = wanted[*kind] + (Team_IsMain(teamOf(ent), aim) && *kind == DO_BUILD ? 1 : 0) + (Team_IsMain(teamOf(ent), aim) && (*kind == DO_COVER || *kind == DO_GUARD || *kind == DO_RIDE || *kind == DO_FLAG) ? 3 : 0);
 	if (*kind == DO_GUARD && !Team_MustAttack(teamOf(ent)) && !Team_IsMain(teamOf(ent), aim))
 	{
 		most += MIN(3, Team_Invaders(teamOf(ent), aim)); // as many as come for it
@@ -388,6 +395,15 @@ static const gentity_t *ticking(const gentity_t *ent, const objective_t *aim)
 	return aim->kind == DO_BLOW && aim->team == teamOf(ent) ? Act_Dynamite(aim->mins, aim->maxs, aim->team, qtrue) : NULL;
 }
 
+static float farFrom(const objective_t *aim, const vec3_t at)
+{
+	vec3_t middle;
+
+	VectorAdd(aim->mins, aim->maxs, middle);
+	VectorScale(middle, 0.5f, middle);
+	return Distance(middle, at);
+}
+
 /// A place from which one sees the aim without standing on it, and that nobody has taken.
 static qboolean lookout(const gentity_t *ent, const objective_t *aim, float nearest, float furthest, vec3_t out)
 {
@@ -432,7 +448,8 @@ static qboolean lookout(const gentity_t *ent, const objective_t *aim, float near
 		}
 		for (i = 0, k = 0; i < level.maxclients; i++)
 		{
-			if (bots[i].ours && bots[i].alive && &g_entities[i] != ent && Distance(bots[i].task.at, place) < 90)
+			// One shell should not hurt two of them. Where there is no room for that, next to each other.
+			if (bots[i].ours && bots[i].alive && &g_entities[i] != ent && teamOf(&g_entities[i]) == teamOf(ent) && Distance(bots[i].task.at, place) < (tries < 16 ? APART : 90))
 			{
 				k++;
 			}
@@ -551,11 +568,13 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 			{
 				const gentity_t *stick = ticking(ent, choice->aim);
 
-				if (bot->task.kind == choice->kind && bot->task.ent == choice->ent && now < bot->task.since + (GetWeaponTableData(ent->client->ps.weapon)->type & WEAPON_TYPE_SET ? LIES : STAY * 2) && !(stick && bot->task.since < stick->s.effect1Time))
+				if (bot->task.kind == choice->kind && bot->task.ent == choice->ent && now < bot->task.since + (GetWeaponTableData(ent->client->ps.weapon)->type & WEAPON_TYPE_SET ? LIES : STAY * 2) && !(stick && bot->task.since < stick->s.effect1Time)
+				    && !(Aims_IsVehicle(choice->aim) && farFrom(choice->aim, bot->task.at) > LEFT)) // it has driven on
 				{
 					VectorCopy(bot->task.at, at);
 				}
-				else if (!(stick && lookout(ent, choice->aim, 280, 650, at)) && !lookout(ent, choice->aim, choice->kind == DO_COVER ? 90 : 140, choice->kind == DO_COVER ? 420 : 750, at))
+				else if (!(stick && (ent - g_entities) % 2 && lookout(ent, choice->aim, 50, 220, at)) // half of them right at the charge
+				         && !(stick && lookout(ent, choice->aim, 280, 650, at)) && !lookout(ent, choice->aim, choice->kind == DO_COVER ? (Aims_IsVehicle(choice->aim) ? 200 : 90) : 140, choice->kind == DO_COVER ? (Aims_IsVehicle(choice->aim) ? 650 : 420) : 750, at))
 				{
 					continue;
 				}
@@ -640,7 +659,7 @@ qboolean Task_Choose(bot_t *bot, gentity_t *ent, int now)
 			VectorCopy(choice->kind == DO_MAN ? choice->watch : bestAt, task->watch);
 			task->watch[2] += choice->kind == DO_MAN ? 0 : 24;
 		}
-		task->until = now + (task->kind == DO_GUARD || task->kind == DO_COVER ? STAY : 4000) + rand() % 2000;
+		task->until = now + ((task->kind == DO_GUARD || task->kind == DO_COVER) && !(choice->aim && choice->aim->kind == DO_RIDE) ? STAY : 4000) + rand() % 2000;
 		return qtrue;
 	}
 }

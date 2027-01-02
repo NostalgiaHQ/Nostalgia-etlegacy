@@ -17,6 +17,8 @@
 #define SPOTS_OLD    8000  // looks for places to stand again after this long: walls fall, crates get built
 #define MINOR        22.f  // a machine gun nest
 #define POST         38.f  // a command post
+#define CROSSING     45.f  // one more way over a river
+#define LONG         600.f // what is built and reaches this far is there to be walked over: nests, barriers and posts are under 400
 #define MAJOR        100.f // one of the map's main objectives
 
 // The flags of a trigger_objective_info, from the game's g_trigger.c.
@@ -159,6 +161,22 @@ static team_t rideTeam(int i)
 	const gentity_t *ride = &g_entities[rides[i].ent];
 
 	return ride->s.eType == ET_OID_TRIGGER ? (ride->spawnflags & TOI_ALLIES ? TEAM_ALLIES : TEAM_AXIS) : (ride->spawnflags & 1 ? TEAM_AXIS : TEAM_ALLIES);
+}
+
+qboolean Aims_IsNest(const objective_t *aim)
+{
+	return aim->kind == DO_BUILD && aim->value == MINOR ? qtrue : qfalse;
+}
+
+/// Long enough to be a bridge.
+static qboolean isLong(const gentity_t *thing)
+{
+	return thing && MAX(thing->r.maxs[0] - thing->r.mins[0], thing->r.maxs[1] - thing->r.mins[1]) >= LONG ? qtrue : qfalse;
+}
+
+qboolean Aims_IsCrossing(const objective_t *aim)
+{
+	return aim->kind == DO_BUILD && !(g_entities[aim->ent].spawnflags & TOI_VEHICLE) && isLong(&g_entities[aim->target]) ? qtrue : qfalse;
 }
 
 qboolean Aims_IsVehicle(const objective_t *aim)
@@ -531,7 +549,7 @@ static void fromTrigger(gentity_t *ent, int beforeCount, int now)
 			}
 			if (thing && thing->s.teamNum == team && !G_ConstructionIsFullyBuilt(thing) && !(theirs && theirs != thing && G_ConstructionIsPartlyBuilt(theirs)))
 			{
-				add(DO_BUILD, team, ent, thing->s.number, value, ent->r.absmin, ent->r.absmax, beforeCount);
+				add(DO_BUILD, team, ent, thing->s.number, value == MINOR && isLong(thing) ? CROSSING : value, ent->r.absmin, ent->r.absmax, beforeCount);
 			}
 			else if (theirs && theirs->s.teamNum == other(team) && G_ConstructionIsPartlyBuilt(theirs) && theirs->constructibleStats.weaponclass >= 1 && !(theirs->spawnflags & CONSTRUCTIBLE_INVULNERABLE)
 			         && !(ent->spawnflags & TOI_VEHICLE))

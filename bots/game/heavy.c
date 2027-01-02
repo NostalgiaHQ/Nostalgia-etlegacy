@@ -63,7 +63,7 @@ static qboolean rocketAt(const bot_t *bot, const gentity_t *ent, int num, int wa
 	vec3_t        eyes;
 	trace_t       tr;
 
-	if (away < ROCKET_NEAR || away > (Mount_Mans(&g_entities[num]) ? ROCKET_FAR * 1.7f : ROCKET_FAR)) // that one won't run away from it
+	if (away < ROCKET_NEAR || away > (Mount_StaysPut(&g_entities[num]) ? ROCKET_FAR * 1.7f : ROCKET_FAR)) // that one won't run away from it
 	{
 		return qfalse;
 	}
@@ -326,7 +326,7 @@ static qboolean tubeMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int
 	{
 		const sight_t *sight = &bot->sight[i];
 		const float   away   = Distance(sight->at, ent->client->ps.origin);
-		const qboolean mans  = g_entities[i].client && Mount_Mans(&g_entities[i]) ? qtrue : qfalse; // that one goes nowhere
+		const qboolean mans  = g_entities[i].client && Mount_StaysPut(&g_entities[i]) ? qtrue : qfalse; // that one goes nowhere
 		float         value  = (Team_IsMainPlace(sight->at, 600) ? 2 : 1) + (mans ? 4 : 0), yaw, pitch;
 
 		if (!sight->seenTime || now - sight->seenTime > (mans ? TUBE_NEWS * 4 : TUBE_NEWS) || away < TUBE_NEAR || away > TUBE_FAR || !tubeView(ent, sight->at, &yaw, &pitch)

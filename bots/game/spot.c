@@ -61,7 +61,7 @@ static qboolean findMark(const bot_t *bot, const gentity_t *ent, vec3_t out, int
 	{
 		const sight_t *sight = lastSight(bot, ent, i);
 		const float   away   = Distance(sight->at, ent->client->ps.origin);
-		const qboolean mans  = g_entities[i].client && Mount_Mans(&g_entities[i]) ? qtrue : qfalse;
+		const qboolean mans  = g_entities[i].client && Mount_StaysPut(&g_entities[i]) ? qtrue : qfalse;
 		float         value  = (Team_IsMainPlace(sight->at, 600) ? 2 : 1) + (mans ? 4 : 0);
 		vec3_t        at;
 
