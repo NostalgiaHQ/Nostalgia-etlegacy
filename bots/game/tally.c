@@ -16,6 +16,7 @@
 #define HANGS    1500  // ms of pushing on without getting anywhere, for the place to be told
 #define TOGETHER 500.f // this near to a comrade is not alone
 #define IN_RANGE 1500.f // an enemy this near is one to shoot at
+#define CHARGES  3000  // ms between two lines about a charge that ticks
 #define LOOKS    100   // ms between two looks for one
 
 static struct
@@ -36,6 +37,7 @@ static struct
 	int chances, answers, delay;  // how often one came into view, how often that led to a shot, and after how many ms in sum
 } chances[MAX_CLIENTS];
 
+static int      nextCharges;
 static vmCvar_t botsTally;
 static int      lastTime;
 static qboolean ended;
@@ -45,8 +47,9 @@ void Tally_Init(void)
 	trap_Cvar_Register(&botsTally, "bots_tally", "0", 0);
 	Com_Memset(tallies, 0, sizeof(tallies));
 	Com_Memset(chances, 0, sizeof(chances));
-	lastTime = 0;
-	ended    = qfalse;
+	lastTime    = 0;
+	nextCharges = 0;
+	ended       = qfalse;
 }
 
 static qboolean hasCompany(const gentity_t *ent)
@@ -286,6 +289,42 @@ static void tell(int now)
 	G_Printf("tally: over after %d s, winner %s\n", (now - level.startTime) / 1000, Info_ValueForKey(cs, "w"));
 }
 
+/// Who is how near to each charge that ticks: of the side that laid it, and of the other.
+static void tellCharges(int now)
+{
+	int i, k, side;
+
+	if (now < nextCharges)
+	{
+		return;
+	}
+	nextCharges = now + CHARGES;
+	for (i = MAX_CLIENTS; i < level.num_entities; i++)
+	{
+		const gentity_t *stick = &g_entities[i];
+		char            line[512] = "";
+
+		if (!stick->inuse || stick->s.eType != ET_MISSILE || stick->methodOfDeath != MOD_DYNAMITE || !stick->s.effect1Time)
+		{
+			continue;
+		}
+		for (side = 0; side < 2; side++)
+		{
+			Q_strcat(line, sizeof(line), side ? " | others" : " | own");
+			for (k = 0; k < level.numConnectedClients; k++)
+			{
+				const gentity_t *who = &g_entities[level.sortedClients[k]];
+
+				if (who->health > 0 && who->client->sess.sessionTeam != TEAM_SPECTATOR && (who->client->sess.sessionTeam == stick->s.teamNum) == !side)
+				{
+					Q_strcat(line, sizeof(line), va(" %d:%.0f", level.sortedClients[k], Distance(who->client->ps.origin, stick->r.currentOrigin)));
+				}
+			}
+		}
+		G_Printf("tally: charge %d of %s, %d ms left, at %.0f %.0f %.0f%s\n", i, stick->s.teamNum == TEAM_AXIS ? "axis" : "allies", stick->nextthink - now, stick->r.currentOrigin[0], stick->r.currentOrigin[1], stick->r.currentOrigin[2], line);
+	}
+}
+
 void Tally_Frame(int now)
 {
 	const int passed = lastTime ? now - lastTime : 0;
@@ -311,4 +350,5 @@ void Tally_Frame(int now)
 	{
 		count(level.sortedClients[i], passed, now);
 	}
+	tellCharges(now);
 }
