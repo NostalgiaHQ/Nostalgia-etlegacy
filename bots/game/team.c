@@ -672,7 +672,7 @@ static float alarm(const gentity_t *ent, const objective_t *aim, doing_t kind)
 			most = aims[i].value;
 		}
 	}
-	return most / 22; // 4 and more for what decides the map
+	return most / 22 * (kind == DO_DEFUSE && most >= DECIDES ? 3 : 1); // 4 and more for what decides the map: to stop that comes before all else
 }
 
 qboolean Team_IsLastCharge(const gentity_t *ent, const objective_t *aim)

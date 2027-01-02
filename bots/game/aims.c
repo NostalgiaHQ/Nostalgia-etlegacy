@@ -14,6 +14,7 @@
 
 #define MOST_AIMS    96
 #define EVERY        500   // ms
+#define BESIDE       72.f  // a charge can be defused from this far
 #define SPOTS_OLD    8000  // looks for places to stand again after this long: walls fall, crates get built
 #define MINOR        22.f  // a machine gun nest
 #define POST         38.f  // a command post
@@ -324,6 +325,21 @@ static void findSpots(objective_t *aim, int now)
 		{
 			VectorCopy(place, aim->spots[aim->spotCount]);
 			aim->spotCount++;
+		}
+	}
+	// A charge at the foot of something or on a ledge: whoever comes this near can reach it still.
+	if (!aim->spotCount && aim->kind == DO_DEFUSE)
+	{
+		vec3_t at = { (aim->mins[0] + aim->maxs[0]) / 2, (aim->mins[1] + aim->maxs[1]) / 2, aim->mins[2] + 24 }, place;
+		float  wide;
+
+		for (wide = 40; wide <= BESIDE && !aim->spotCount; wide += 16)
+		{
+			if (Nav_Place(botNav, at, wide, place) && fabs(place[2] - at[2]) < BESIDE)
+			{
+				VectorCopy(place, aim->spots[0]);
+				aim->spotCount = 1;
+			}
 		}
 	}
 }
