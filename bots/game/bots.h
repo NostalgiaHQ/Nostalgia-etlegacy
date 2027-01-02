@@ -438,6 +438,7 @@ float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim
 qboolean Team_Waits(const bot_t *bot, const gentity_t *ent);
 
 /// How many of the other side are known to be there, by anyone of this one: they tell each other.
+qboolean Team_IsLastCharge(const gentity_t *ent, const objective_t *aim); ///< it ticks at what ends the map, and can still be reached
 int Team_Invaders(team_t team, const objective_t *aim);
 /// The taste its group has in ways.
 unsigned Team_Way(const bot_t *bot, const gentity_t *ent);

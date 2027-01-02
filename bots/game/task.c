@@ -218,6 +218,10 @@ static float worth(const bot_t *bot, const gentity_t *ent, const objective_t *ai
 		}
 		crowd = stick && Team_IsMain(teamOf(ent), aim) ? 0 : crowd; // the more the better
 	}
+	if (*kind == DO_COVER && Team_IsLastCharge(ent, aim))
+	{
+		crowd = 0; // whoever kneels there alone is shot: everybody comes
+	}
 	most   = wanted[*kind] + (Team_IsMain(teamOf(ent), aim) && *kind == DO_BUILD ? 1 : 0) + (Team_IsMain(teamOf(ent), aim) && (*kind == DO_COVER || *kind == DO_GUARD || *kind == DO_RIDE || *kind == DO_FLAG) ? 3 : 0);
 	if (*kind == DO_GUARD && !Team_MustAttack(teamOf(ent)) && !Team_IsMain(teamOf(ent), aim))
 	{

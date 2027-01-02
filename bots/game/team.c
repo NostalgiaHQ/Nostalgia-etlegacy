@@ -430,6 +430,21 @@ static qboolean hasToMind(team_t team)
 }
 
 /// Who goes for the main effort, and who holds. Hands, a medic and guns go together; nobody changes without need.
+/// The way to what ends the map was shut, and the others have opened it: from now on there is nothing to win anywhere else.
+static qboolean isLastStand(team_t team)
+{
+	int i;
+
+	for (i = 0; i < aimCount; i++)
+	{
+		if (isOpened(&aims[i], otherTeam(team)))
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 static void handOutParts(team_t team)
 {
 	// Who only has to hold needs its engineers at home.
@@ -453,7 +468,7 @@ static void handOutParts(team_t team)
 			attack += bots[i].attacks ? 1 : 0;
 		}
 	}
-	wanted = mind->kind ? (int)(all * share + 0.5f) : 0;
+	wanted = mind->kind && !(holds == team && isLastStand(team)) ? (int)(all * share + 0.5f) : 0;
 	if (attack == wanted && mind->parts == all)
 	{
 		return;
@@ -656,6 +671,11 @@ static float alarm(const gentity_t *ent, const objective_t *aim, doing_t kind)
 	return most / 22; // 4 and more for what decides the map
 }
 
+qboolean Team_IsLastCharge(const gentity_t *ent, const objective_t *aim)
+{
+	return aim->kind == DO_DEFUSE && aim->team == ent->client->sess.sessionTeam && alarm(ent, aim, DO_COVER) * 22 >= DECIDES ? qtrue : qfalse;
+}
+
 float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim, doing_t kind)
 {
 	const team_t      team   = ent->client->sess.sessionTeam;
@@ -664,6 +684,10 @@ float Team_Weight(const bot_t *bot, const gentity_t *ent, const objective_t *aim
 	if (aim->kind == DO_DEFUSE && aim->team == team)
 	{
 		return alarm(ent, aim, kind);
+	}
+	if (aim->team == team && aim->kind == DO_BLOW && defender() == team && isLastStand(team))
+	{
+		return 0.15f; // a bridge far behind them stops nobody any more
 	}
 	if (aim->team == team && aim->kind == DO_BUILD && Aims_IsNest(aim) && defender() == team && ent->client->sess.playerType == PC_ENGINEER)
 	{
