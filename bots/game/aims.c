@@ -279,6 +279,7 @@ static void findSpots(objective_t *aim, int now)
 {
 	const qboolean byTouch = aim->kind == DO_BUILD || aim->kind == DO_RIDE ? qtrue : qfalse;
 	const qboolean isVehicle = byTouch && g_entities[aim->ent].r.bmodel && (g_entities[aim->ent].spawnflags & TOI_VEHICLE) && g_entities[aim->ent].s.eType == ET_OID_TRIGGER ? qtrue : qfalse;
+	const int      tries = byTouch ? 90 : 40;
 	int            i, k;
 
 	if (aim->spotTime && now - aim->spotTime < SPOTS_OLD)
@@ -287,7 +288,7 @@ static void findSpots(objective_t *aim, int now)
 	}
 	aim->spotTime  = now;
 	aim->spotCount = 0;
-	for (i = 0; i < (byTouch ? 90 : 40) && aim->spotCount < ARRAY_LEN(aim->spots); i++)
+	for (i = 0; i < tries && aim->spotCount < ARRAY_LEN(aim->spots); i++)
 	{
 		vec3_t at, place;
 
@@ -312,9 +313,9 @@ static void findSpots(objective_t *aim, int now)
 		{
 			continue;
 		}
-		if (i < 45 && Mount_Commands(aim->team, place, NULL))
+		if (i < tries / 2 && Mount_Commands(aim->team, place, NULL))
 		{
-			continue; // rather where the thing itself hides one
+			continue; // rather where the thing itself hides one. But without any place nobody would go there at all
 		}
 		for (k = 0; k < aim->spotCount && Distance(aim->spots[k], place) > 36; k++)
 		{
@@ -673,7 +674,7 @@ void Aims_Update(int now)
 		const qboolean isNew = aims[i].spotTime ? qfalse : qtrue;
 
 		findSpots(&aims[i], now);
-		if (isNew && aims[i].kind != DO_DEFUSE && trap_Cvar_VariableIntegerValue("bots_report"))
+		if (isNew && trap_Cvar_VariableIntegerValue("bots_report"))
 		{
 			const gentity_t *ent = &g_entities[aims[i].ent];
 

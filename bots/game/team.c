@@ -14,6 +14,7 @@
 #include "bots.h"
 
 #define EVERY      400     // ms
+#define SOON       1500    // and at the way to what ends the map after this long
 #define FRESH      7000    // looks at the way to an aim again after this long
 #define ATTACKERS  0.65f   // of a side that has something main to do, when the map does not say who defends
 #define ALL_OUT    0.9f    // of the side that loses when the time is up
@@ -23,6 +24,7 @@
 #define SAVED      2500.f  // and by this much more, twice as much worth
 #define ROUNDABOUT 1.3f    // ways are longer than the crow flies
 #define INVADES    900.f   // an enemy this near to an aim is there for it
+#define AT_HOME    2       // that many of the others seen near what ends the map: everybody home
 #define DECIDES    90.f    // worth this much, it ends the map or opens the way to that: somebody stays with it
 #define SEEN       8000    // ms: for so long a side knows of someone one of them saw
 #define DEFUSES    7000    // ms it takes, with getting down to it
@@ -430,6 +432,8 @@ static qboolean hasToMind(team_t team)
 }
 
 /// Who goes for the main effort, and who holds. Hands, a medic and guns go together; nobody changes without need.
+static qboolean endsIt(team_t team, const objective_t *aim);
+
 /// The way to what ends the map was shut, and the others have opened it: from now on there is nothing to win anywhere else.
 static qboolean isLastStand(team_t team)
 {
@@ -437,7 +441,7 @@ static qboolean isLastStand(team_t team)
 
 	for (i = 0; i < aimCount; i++)
 	{
-		if (isOpened(&aims[i], otherTeam(team)))
+		if (isOpened(&aims[i], otherTeam(team)) || (endsIt(team, &aims[i]) && Team_Invaders(team, &aims[i]) >= AT_HOME))
 		{
 			return qtrue;
 		}
@@ -816,9 +820,14 @@ void Team_Update(int now)
 		}
 		if (i == aimCount)
 		{
-			i = nextAim++ % aimCount;
+			// What ends the map in between the others: whether there is a way to it now changes what both sides do.
+			for (i = 0; i < aimCount && !(aims[i].kind == DO_BLOW && aims[i].value >= DECIDES && now - aims[i].wayTime > SOON); i++)
+			{
+			}
+			i = i < aimCount && nextAim % 2 ? i : nextAim % aimCount;
+			nextAim++;
 		}
-		if (!aims[i].wayTime || now - aims[i].wayTime > FRESH)
+		if (!aims[i].wayTime || now - aims[i].wayTime > (aims[i].value >= DECIDES ? SOON : FRESH))
 		{
 			lookAtWays(&aims[i], now);
 		}
